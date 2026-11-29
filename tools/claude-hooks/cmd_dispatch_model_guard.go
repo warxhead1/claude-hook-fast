@@ -190,8 +190,17 @@ func recordClaudeImplementer(sessionID string, now time.Time) (int, error) {
 		return 0, err
 	}
 	defer lockFile.Close()
-	if err := syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX); err != nil {
-		return 0, err
+	// A held lock never stalls a dispatch: retry for up to 200 ms, then skip the count.
+	locked := false
+	for i := 0; i < 20; i++ {
+		if syscall.Flock(int(lockFile.Fd()), syscall.LOCK_EX|syscall.LOCK_NB) == nil {
+			locked = true
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if !locked {
+		return 0, fmt.Errorf("state lock busy")
 	}
 	defer func() { _ = syscall.Flock(int(lockFile.Fd()), syscall.LOCK_UN) }()
 

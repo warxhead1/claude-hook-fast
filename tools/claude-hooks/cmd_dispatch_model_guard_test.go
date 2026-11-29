@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -208,5 +209,28 @@ func TestDispatchModelGuard_NeonFanoutWarning(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestDispatchModelGuard_HeldLockDoesNotStall(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	statePath := dispatchImplementerStatePath()
+	if err := os.MkdirAll(filepath.Dir(statePath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := os.OpenFile(statePath+".lock", os.O_CREATE|os.O_RDWR, 0o644)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Close()
+	if err := syscall.Flock(int(holder.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now()
+	if _, err := recordClaudeImplementer("s1", start); err == nil {
+		t.Fatal("recordClaudeImplementer counted under a lock another process holds")
+	}
+	if took := time.Since(start); took > time.Second {
+		t.Fatalf("a held lock stalled the dispatch for %v", took)
 	}
 }
