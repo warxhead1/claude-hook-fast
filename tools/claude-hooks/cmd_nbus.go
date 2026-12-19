@@ -333,7 +333,12 @@ func cmdNbusSessionStart() {
 
 func cmdNbusStop() {
 	in, _ := readStdinForHook()
-	emitSessionLifecycleFromInput(in, "turn_end")
+	// A headless run (claude -p) has no one at the prompt. Its turn_end
+	// became a Hearth "finished, awaiting input" card for every scripted
+	// call, so it is not published.
+	if !event.IsHeadless() {
+		emitSessionLifecycleFromInput(in, "turn_end")
+	}
 	scanTranscriptNotifications(in)
 	maybeHarvestOnStop(in)
 }

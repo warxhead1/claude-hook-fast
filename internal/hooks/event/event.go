@@ -265,6 +265,14 @@ func (h HookInput) IsSubagent() bool {
 	return false
 }
 
+// IsHeadless reports whether the hook fired inside a non-interactive
+// `claude -p` / SDK run (CLAUDE_CODE_ENTRYPOINT=sdk-cli, sdk-ts, ...).
+// Nobody is at a prompt in such a run, so its turn end is not
+// "awaiting input". The needs-you Stop hook uses the same test.
+func IsHeadless() bool {
+	return strings.HasPrefix(os.Getenv("CLAUDE_CODE_ENTRYPOINT"), "sdk")
+}
+
 // AgentKind tags whether the hook fired inside a Task-tool subagent
 // (host_subagent) or the top-level Claude Code session (host_claude_code).
 // Mirrors the bash hook semantics.
