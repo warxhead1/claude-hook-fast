@@ -156,3 +156,20 @@ func TestEffectiveCWD_FallsBack(t *testing.T) {
 		t.Errorf("EffectiveCWD = %q, want /from/payload", got)
 	}
 }
+
+func TestIsHeadless(t *testing.T) {
+	for _, tc := range []struct {
+		entry string
+		want  bool
+	}{
+		{"sdk-cli", true},
+		{"sdk-ts", true},
+		{"cli", false},
+		{"", false},
+	} {
+		t.Setenv("CLAUDE_CODE_ENTRYPOINT", tc.entry)
+		if got := IsHeadless(); got != tc.want {
+			t.Errorf("CLAUDE_CODE_ENTRYPOINT=%q: IsHeadless()=%v, want %v", tc.entry, got, tc.want)
+		}
+	}
+}
