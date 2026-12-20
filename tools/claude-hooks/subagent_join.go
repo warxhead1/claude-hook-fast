@@ -189,8 +189,9 @@ func endedStatus(raw string) string {
 // emitSubagentEnded publishes the single terminal event for a dispatched
 // subagent. It is published as the subagent worker (host_subagent keyed by the
 // dispatch id), not as the parent session that observed the completion.
-func emitSubagentEnded(in event.HookInput, toolUseID, hex, status string) bool {
-	if !joinRegClaim("ended", toolUseID) {
+// claimID marks one completion: a dispatch id, or a resume's own tool_use_id.
+func emitSubagentEnded(in event.HookInput, claimID, toolUseID, hex, status string) bool {
+	if !joinRegClaim("ended", claimID) {
 		return false
 	}
 	env, can := baseEnvelope(in, "ended", "host_subagent")
@@ -238,7 +239,7 @@ func handleAgentToolReturn(in event.HookInput) {
 	if in.ToolIsError {
 		status = "failed"
 	}
-	if emitSubagentEnded(in, in.ToolUseID, resp.AgentID, status) {
+	if emitSubagentEnded(in, in.ToolUseID, in.ToolUseID, resp.AgentID, status) {
 		hooklog.Writef("nbus-subagent-ended: sync return tool_use_id=%s status=%s", in.ToolUseID, status)
 	}
 }
@@ -272,16 +273,28 @@ func handleTaskNotifications(in event.HookInput, text string) {
 		if t := tagTaskID.FindStringSubmatch(blk); t != nil {
 			hex = t[1]
 		}
-		if emitSubagentEnded(in, tu[1], hex, st[1]) {
-			hooklog.Writef("nbus-subagent-ended: notification tool_use_id=%s status=%s", tu[1], st[1])
+		// A SendMessage resume notifies under its own tool_use_id. The row
+		// belongs to the original dispatch, so key the event by that.
+		dispatch := tu[1]
+		if hex != "" {
+			if id := subagentMetaToolUseID(in, hex); id != "" {
+				dispatch = id
+			} else if id := joinRegRead("ag", hex); id != "" {
+				dispatch = id
+			}
+		}
+		if emitSubagentEnded(in, tu[1], dispatch, hex, st[1]) {
+			hooklog.Writef("nbus-subagent-ended: notification tool_use_id=%s dispatch=%s status=%s", tu[1], dispatch, st[1])
 		}
 	}
 }
 
 // scanTranscriptNotifications reads the tail of the parent transcript and
 // handles task-notifications delivered to the model without a
-// UserPromptSubmit (queued mid-turn). Only user messages and queued_command
-// attachments are considered; assistant text quoting the tag is ignored.
+// UserPromptSubmit (queued mid-turn). Only user messages, queued_command
+// attachments and queue-operation enqueues are considered. A nested
+// subagent's notification reaches the lead transcript only as an enqueue.
+// Assistant text quoting the tag is ignored.
 func scanTranscriptNotifications(in event.HookInput) {
 	if in.TranscriptPath == "" || strings.Contains(in.TranscriptPath, "/subagents/") {
 		return
@@ -316,6 +329,8 @@ func scanTranscriptNotifications(in event.HookInput) {
 				Type   string `json:"type"`
 				Prompt string `json:"prompt"`
 			} `json:"attachment"`
+			Operation string `json:"operation"`
+			Content   string `json:"content"`
 		}
 		if json.Unmarshal(line, &rec) != nil {
 			continue
@@ -326,6 +341,8 @@ func scanTranscriptNotifications(in event.HookInput) {
 			_ = json.Unmarshal(rec.Message.Content, &text)
 		case rec.Type == "attachment" && rec.Attachment.Type == "queued_command":
 			text = rec.Attachment.Prompt
+		case rec.Type == "queue-operation" && rec.Operation == "enqueue":
+			text = rec.Content
 		}
 		handleTaskNotifications(in, text)
 	}

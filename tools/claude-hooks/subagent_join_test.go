@@ -319,3 +319,41 @@ func TestEnded_ClaimIsOnceAndRejectsUnsafeIDs(t *testing.T) {
 		t.Fatal("unsafe id accepted")
 	}
 }
+
+// A nested subagent's completion lands in its parent subagent's transcript.
+// The lead transcript, which every hook names, records it only as a
+// queue-operation enqueue (hearth#1130).
+func TestEnded_LeadQueueOperationEndsNestedSubagent(t *testing.T) {
+	e := sjSetup(t, true)
+	get := capturePublish(t)
+	op, _ := json.Marshal(map[string]any{"type": "queue-operation", "operation": "enqueue", "content": notif(sjDispatch, sjHex, "completed")})
+	rm, _ := json.Marshal(map[string]any{"type": "queue-operation", "operation": "remove", "content": notif("toolu_Removed", "zz", "completed")})
+	if err := os.WriteFile(e.transcript, []byte(string(op)+"\n"+string(rm)+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	scanTranscriptNotifications(e.subHook("Bash", "toolu_s1"))
+	got := ended(get())
+	if len(got) != 1 || got[0].payload["parent_tool_use_id"] != sjDispatch {
+		t.Fatalf("ended = %v, want exactly one for %s", got, sjDispatch)
+	}
+}
+
+// A SendMessage resume re-notifies under the SendMessage tool_use_id. The run
+// must end again under the dispatch that owns the row (hearth#1130).
+func TestEnded_ResumedRunEndsAgainUnderItsDispatch(t *testing.T) {
+	e := sjSetup(t, true)
+	get := capturePublish(t)
+	n := e.parentHook("", "", nil, false)
+	handleTaskNotifications(n, notif(sjDispatch, sjHex, "completed"))
+	handleTaskNotifications(n, notif("toolu_SendMessage1", sjHex, "completed"))
+	handleTaskNotifications(n, notif("toolu_SendMessage1", sjHex, "completed"))
+	got := ended(get())
+	if len(got) != 2 {
+		t.Fatalf("ended events = %d, want 2 (one per run)", len(got))
+	}
+	for _, p := range got {
+		if p.payload["parent_tool_use_id"] != sjDispatch || p.payload["assignment_id"] != sjDispatch {
+			t.Errorf("ended keyed %v, want dispatch %s", p.payload["parent_tool_use_id"], sjDispatch)
+		}
+	}
+}
