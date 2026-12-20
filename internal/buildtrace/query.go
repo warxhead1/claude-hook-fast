@@ -186,7 +186,7 @@ func summarize(recs []Record, since, until time.Time, limit int) Summary {
 	}
 	s.WallS, s.CPUS = round3(s.WallS), round3(s.CPUS)
 	for _, row := range rows(repos, limit) {
-		s.ByRepo = append(s.ByRepo, RepoRow{Row: row, Worktrees: rows(trees[row.Key], 5)})
+		s.ByRepo = append(s.ByRepo, RepoRow{Row: row, Worktrees: rows(trees[row.Key], 3)})
 	}
 	s.Tools, s.Who = rows(tools, limit), rows(who, limit)
 	for k, rs := range verbs {

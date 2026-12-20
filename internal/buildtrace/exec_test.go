@@ -190,6 +190,21 @@ func TestNestedRunRecordsParent(t *testing.T) {
 	}
 }
 
+// A gate preamble names its repo with --dir, and a flag this build does not know is skipped.
+func TestExecDirAndUnknownFlag(t *testing.T) {
+	spool := t.TempDir()
+	repo := filepath.Join(t.TempDir(), "gated")
+	git(t, filepath.Dir(repo), "init", "-q", "-b", "main", repo)
+	if err := helper(t, spool, "exec", "--tool", "gate.sh", "--verb", "gate", "--dir", repo, "--future", "--", "true").Run(); err != nil {
+		t.Fatal(err)
+	}
+	recs := spoolRecords(t, spool)
+	if len(recs) != 1 || recs[0].Tool != "gate.sh" || recs[0].Verb != "gate" ||
+		recs[0].Git == nil || recs[0].Git.Toplevel != repo || recs[0].Git.Branch != "main" {
+		t.Fatalf("got %+v", recs)
+	}
+}
+
 // A broken spool, or a panic anywhere before the tool starts, runs the tool untraced.
 func TestBrokenSpoolRunsUntraced(t *testing.T) {
 	blocker := filepath.Join(t.TempDir(), "not-a-dir")

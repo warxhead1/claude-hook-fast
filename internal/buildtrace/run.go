@@ -52,7 +52,7 @@ const ShimMarker = "buildtrace-shim-marker-v1"
 func usage() {
 	fmt.Fprint(os.Stderr, ShimMarker+`
 usage:
-  buildtrace exec [--tool T] [--verb V] -- <tool> [args...]
+  buildtrace exec [--tool T] [--verb V] [--dir D] -- <tool> [args...]
   buildtrace query [--since 24h] [--spool DIR] [--limit N]
   buildtrace publish [--nervous BIN] [--spool DIR] [--dry-run]
 A copy named after a tool (go, make, npm, pytest, python3, blender) runs it as a shim.
@@ -79,16 +79,17 @@ func shim(name string, args []string) int {
 }
 
 func cmdExec(args []string) int {
-	tool, verb := "", ""
+	tool, verb, dirFlag := "", "", ""
 	for len(args) > 0 && args[0] != "--" {
 		switch {
 		case args[0] == "--tool" && len(args) > 1:
 			tool, args = args[1], args[2:]
 		case args[0] == "--verb" && len(args) > 1:
 			verb, args = args[1], args[2:]
-		default:
-			fmt.Fprintf(os.Stderr, "buildtrace exec: unknown flag %q\n", args[0])
-			return 2
+		case args[0] == "--dir" && len(args) > 1: // where to read git identity from
+			dirFlag, args = args[1], args[2:]
+		default: // an unknown flag (a newer caller) must not stop the tool
+			args = args[1:]
 		}
 	}
 	if len(args) < 2 {
@@ -107,6 +108,9 @@ func cmdExec(args []string) int {
 	}
 	if verb == "" {
 		verb = cv
+	}
+	if dirFlag != "" {
+		dir = dirFlag
 	}
 	if disabled() {
 		execDirect(real, rest)
