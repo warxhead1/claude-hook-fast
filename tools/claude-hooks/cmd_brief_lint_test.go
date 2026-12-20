@@ -132,9 +132,13 @@ func TestBriefLint_OnlyBlockedReportNamesAreFlagged(t *testing.T) {
 		}
 	}
 	// Reading an existing REPORT.md is fine.
-	read := "The audit is at _evidence/x/REPORT.md, so read it whole, especially brief B."
-	if fs := briefLint("Agent", read, "sonnet-worker", false); len(fs) != 0 {
-		t.Fatalf("read-only mention flagged: %q", blIDs(fs))
+	for _, read := range []string{
+		"The audit is at _evidence/x/REPORT.md, so read it whole, especially brief B.",
+		"Today's efficiency audit: _evidence/x/REPORT.md. It found 90.5 lane-hours.",
+	} {
+		if fs := briefLint("Agent", read, "sonnet-worker", false); len(fs) != 0 {
+			t.Fatalf("mention without a write flagged: %q in %q", blIDs(fs), read)
+		}
 	}
 	// Names that only contain the word pass the basename check.
 	other := "Write the PR body to scratch/pr_body.md and notes to scratch/run-summary.md."

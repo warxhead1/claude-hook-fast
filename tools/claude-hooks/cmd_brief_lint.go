@@ -54,7 +54,6 @@ var (
 	// basename matches ^(REPORT|SUMMARY|FINDINGS|ANALYSIS).*\.md$ (case-insensitive).
 	// Every other file name passes, so only those names are findings.
 	blReportRE  = regexp.MustCompile(`(?i)(?:^|[\s/` + "`" + `'"(])((?:report|summary|findings|analysis)[^\s/` + "`" + `'")]*\.md)\b`)
-	blReadRE    = regexp.MustCompile(`(?i)\b(?:read|reads|reading|see|open)\b`)
 	blWriteRE   = regexp.MustCompile(`(?i)\b(?:write|writes|save|put|create|persist)\b`)
 	blSleepRE   = regexp.MustCompile(`\bsleep\s+(\d+)([smh]?)\b`)
 	blBaseRE    = regexp.MustCompile(`\borigin/[A-Za-z0-9._/-]+`)
@@ -144,7 +143,7 @@ func briefLint(tool, text, agentType string, isolated bool) []briefFinding {
 // blFirstLive returns the first match of re that is not in a negated sentence
 // ("don't use nice -n 10", or a list item under "Avoid these:").
 // blReportName finds a blocked report file name the brief asks a lane to write.
-// A name in a sentence that only reads it, or that forbids it, is skipped.
+// Only a sentence that asks for a write counts. A bare mention or a read is skipped.
 func blReportName(text string) (string, bool) {
 	for _, m := range blReportRE.FindAllStringSubmatchIndex(text, -1) {
 		pos := m[2]
@@ -152,7 +151,7 @@ func blReportName(text string) (string, bool) {
 			continue
 		}
 		sent := text[blSentenceStart(text, pos):blSentenceEnd(text, m[3])]
-		if blReadRE.MatchString(sent) && !blWriteRE.MatchString(sent) {
+		if !blWriteRE.MatchString(sent) {
 			continue
 		}
 		return blSnippet(text, pos), true
