@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -309,6 +310,15 @@ func buildBeadClaimGateHarnessBinary(t *testing.T) string {
 	return beadClaimGateHarnessBin
 }
 
+var harnessSeq atomic.Int64
+
+// harnessSessionID makes a session id unique to this test process. The gates keep
+// state in /tmp/claude-*-gate-<session>.json, so a fixed id let two concurrent
+// `go test` runs read and delete each other's state.
+func harnessSessionID(base string) string {
+	return fmt.Sprintf("%s-%d-%d", base, os.Getpid(), harnessSeq.Add(1))
+}
+
 func mustGetwd(t *testing.T) string {
 	t.Helper()
 	wd, err := os.Getwd()
@@ -367,7 +377,7 @@ func runHarnessProcess(t *testing.T, bin string, args []string, stdinPayload []b
 func TestBeadClaimGateHarnessWarnThenBlock(t *testing.T) {
 	bin := buildBeadClaimGateHarnessBinary(t)
 	home := t.TempDir()
-	sessionID := "harness-warn-block-01"
+	sessionID := harnessSessionID("harness-warn-block-01")
 	statePath := "/tmp/claude-bead-claim-gate-" + sessionID + ".json"
 	t.Cleanup(func() { _ = os.Remove(statePath) })
 
@@ -409,7 +419,7 @@ func TestBeadClaimGateHarnessWarnThenBlock(t *testing.T) {
 func TestBeadClaimGateHarnessDischargeAvoidsBlock(t *testing.T) {
 	bin := buildBeadClaimGateHarnessBinary(t)
 	home := t.TempDir()
-	sessionID := "harness-discharge-01"
+	sessionID := harnessSessionID("harness-discharge-01")
 	statePath := "/tmp/claude-bead-claim-gate-" + sessionID + ".json"
 	t.Cleanup(func() { _ = os.Remove(statePath) })
 
@@ -435,7 +445,7 @@ func TestBeadClaimGateHarnessDischargeAvoidsBlock(t *testing.T) {
 func TestBeadClaimGateHarnessUnverifiedHandbackEscape(t *testing.T) {
 	bin := buildBeadClaimGateHarnessBinary(t)
 	home := t.TempDir()
-	sessionID := "harness-handback-01"
+	sessionID := harnessSessionID("harness-handback-01")
 	statePath := "/tmp/claude-bead-claim-gate-" + sessionID + ".json"
 	t.Cleanup(func() { _ = os.Remove(statePath) })
 
@@ -460,7 +470,7 @@ func TestBeadClaimGateHarnessUnverifiedHandbackEscape(t *testing.T) {
 func TestBeadClaimGateHarnessNoStateFileFailsOpen(t *testing.T) {
 	bin := buildBeadClaimGateHarnessBinary(t)
 	home := t.TempDir()
-	sessionID := "harness-no-state-01"
+	sessionID := harnessSessionID("harness-no-state-01")
 	statePath := "/tmp/claude-bead-claim-gate-" + sessionID + ".json"
 	_ = os.Remove(statePath) // ensure absent
 	t.Cleanup(func() { _ = os.Remove(statePath) })
@@ -477,7 +487,7 @@ func TestBeadClaimGateHarnessNoStateFileFailsOpen(t *testing.T) {
 func TestBeadClaimGateHarnessCorruptStateFailsOpen(t *testing.T) {
 	bin := buildBeadClaimGateHarnessBinary(t)
 	home := t.TempDir()
-	sessionID := "harness-corrupt-state-01"
+	sessionID := harnessSessionID("harness-corrupt-state-01")
 	statePath := "/tmp/claude-bead-claim-gate-" + sessionID + ".json"
 	if err := os.WriteFile(statePath, []byte("{not json at all"), 0o644); err != nil {
 		t.Fatal(err)
@@ -493,7 +503,7 @@ func TestBeadClaimGateHarnessCorruptStateFailsOpen(t *testing.T) {
 func TestBeadClaimGateHarnessNonClaimingSessionNeverWritesState(t *testing.T) {
 	bin := buildBeadClaimGateHarnessBinary(t)
 	home := t.TempDir()
-	sessionID := "harness-non-claiming-01"
+	sessionID := harnessSessionID("harness-non-claiming-01")
 	statePath := "/tmp/claude-bead-claim-gate-" + sessionID + ".json"
 	_ = os.Remove(statePath)
 	t.Cleanup(func() { _ = os.Remove(statePath) })
@@ -518,7 +528,7 @@ func TestBeadClaimGateHarnessNonClaimingSessionNeverWritesState(t *testing.T) {
 func TestBeadClaimGateHarnessFailedClaimInvocationNotRecorded(t *testing.T) {
 	bin := buildBeadClaimGateHarnessBinary(t)
 	home := t.TempDir()
-	sessionID := "harness-failed-claim-01"
+	sessionID := harnessSessionID("harness-failed-claim-01")
 	statePath := "/tmp/claude-bead-claim-gate-" + sessionID + ".json"
 	_ = os.Remove(statePath)
 	t.Cleanup(func() { _ = os.Remove(statePath) })
