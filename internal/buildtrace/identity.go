@@ -64,7 +64,7 @@ type identity struct {
 }
 
 // gatherIdentity runs while the tool runs, so its cost stays off the wall clock.
-func gatherIdentity(dir, tool string) identity {
+func gatherIdentity(dir, tool, verb string) identity {
 	id := identity{tool: tool}
 	cwd, _ := syscall.Getwd()
 	id.Cwd = cwd
@@ -75,10 +75,22 @@ func gatherIdentity(dir, tool string) identity {
 	}
 	id.Git = gitIdentity(dir)
 	id.Who = whoRan()
-	if tool == "cargo" && usesSccache() {
+	if tool == "cargo" && cargoCompiles(verb) && usesSccache() {
 		id.sccache = readSccache()
 	}
 	return id
+}
+
+// cargoCompiles reports the cargo verbs that can run rustc. The sccache counters
+// are two subprocess calls, so a quick `cargo metadata` or `--version` skips
+// them: it cannot reach the 2 s a cache delta needs.
+func cargoCompiles(verb string) bool {
+	switch verb {
+	case "build", "b", "check", "c", "test", "t", "clippy", "bench", "doc", "d", "rustc", "run", "r",
+		"install", "nextest", "llvm-cov", "tarpaulin", "xtask", "miri", "fix", "rustdoc":
+		return true
+	}
+	return false
 }
 
 func (id identity) apply(rec *Record, end time.Time) {

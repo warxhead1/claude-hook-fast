@@ -194,7 +194,7 @@ func traceRun(real string, args []string, tool, verb, dir string) (code int) {
 	started = true
 	start := time.Now()
 	rec.PreUs = start.Sub(t0).Microseconds()
-	id := safeIdentity(dir, tool)
+	id := safeIdentity(dir, tool, verb)
 
 	var ws syscall.WaitStatus
 	var ru syscall.Rusage
@@ -236,13 +236,13 @@ func traceRun(real string, args []string, tool, verb, dir string) (code int) {
 }
 
 // safeIdentity never panics: a broken identity read costs the fields, not the run.
-func safeIdentity(dir, tool string) (id identity) {
+func safeIdentity(dir, tool, verb string) (id identity) {
 	defer func() {
 		if recover() != nil {
 			id = identity{Partial: true}
 		}
 	}()
-	return gatherIdentity(dir, tool)
+	return gatherIdentity(dir, tool, verb)
 }
 
 // finish fills in the record and appends it. It never panics outward.

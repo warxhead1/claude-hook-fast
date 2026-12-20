@@ -152,3 +152,16 @@ func TestParentChainStopsAtAgent(t *testing.T) {
 		t.Fatal("CI wins")
 	}
 }
+
+func TestCargoCompilesOnlyForVerbsThatRunRustc(t *testing.T) {
+	for _, v := range []string{"build", "test", "check", "clippy", "run", "xtask"} {
+		if !cargoCompiles(v) {
+			t.Errorf("%q compiles", v)
+		}
+	}
+	for _, v := range []string{"", "metadata", "locate-project", "--version", "version", "tree", "fmt"} {
+		if cargoCompiles(v) {
+			t.Errorf("%q is quick and must skip the sccache read", v)
+		}
+	}
+}
