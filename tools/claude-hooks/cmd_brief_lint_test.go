@@ -36,7 +36,7 @@ const review = (l) => agent(` + "`" + `${COMMON}
 `
 
 // The 2026-11-08 grounding wave (wf_e3601a15-baf) asked every lane for a
-// report.md; Claude Code blocked 12 of those writes in 8 lanes.
+// report.md; Claude Code blocked 12 of those writes in 8 lanes (basename REPORT*.md).
 const blV0Grounding = "Your lane dir: ${EV}/${l.key}/ — write report.md there (full detail, tables, method, caveats).\n" +
 	"l => agent(`${OSS_PRE}\\n\\n${l.body}\\n\\nWrite the full report to ${EV}/${l.key}/report.md and return report_path.`)"
 
@@ -112,27 +112,43 @@ func TestBriefLint_WrapperNeedsCommandPosition(t *testing.T) {
 	}
 }
 
-func TestBriefLint_ReportWriterMayWriteReports(t *testing.T) {
-	brief := "Audit the hooks and write the full report to docs/audit.md."
-	if fs := briefLint("Agent", brief, "report-writer", false); len(fs) != 0 {
-		t.Fatalf("report-writer exists to write reports, got %q", blIDs(fs))
+func TestBriefLint_OnlyBlockedReportNamesAreFlagged(t *testing.T) {
+	// Claude Code lets any subagent write docs/audit.md, so no agent type gets a finding.
+	ok := "Audit the hooks and write the full report to docs/audit.md."
+	for _, at := range []string{"report-writer", "sonnet-worker"} {
+		if fs := briefLint("Agent", ok, at, false); len(fs) != 0 {
+			t.Fatalf("%s: allowed name flagged: %q", at, blIDs(fs))
+		}
 	}
-	if fs := briefLint("Agent", brief, "sonnet-worker", false); !blHas(fs, "report_file") {
-		t.Fatalf("sonnet-worker report request not flagged: %q", blIDs(fs))
+	// The blocked basenames fail for report-writer too.
+	for _, bad := range []string{
+		"Write your findings to _evidence/x/REPORT.md.",
+		"Save it as docs/summary-2026.md.",
+		"Create `FINDINGS.md` in the lane dir.",
+		"Put the analysis in scratch/ANALYSIS_hooks.md.",
+	} {
+		if fs := briefLint("Agent", bad, "report-writer", false); !blHas(fs, "report_file") {
+			t.Errorf("blocked name not flagged: %q", bad)
+		}
 	}
-	// Allowed writes from the measured waves: pr_body.md, commit.txt, scripts.
-	ok := "Write the PR body to scratch/pr_body.md and the commit message to scratch/commit.txt."
-	if fs := briefLint("Agent", ok, "sonnet-worker", false); len(fs) != 0 {
-		t.Fatalf("non-report writes flagged: %q", blIDs(fs))
+	// Reading an existing REPORT.md is fine.
+	read := "The audit is at _evidence/x/REPORT.md, so read it whole, especially brief B."
+	if fs := briefLint("Agent", read, "sonnet-worker", false); len(fs) != 0 {
+		t.Fatalf("read-only mention flagged: %q", blIDs(fs))
+	}
+	// Names that only contain the word pass the basename check.
+	other := "Write the PR body to scratch/pr_body.md and notes to scratch/run-summary.md."
+	if fs := briefLint("Agent", other, "sonnet-worker", false); len(fs) != 0 {
+		t.Fatalf("non-blocked names flagged: %q", blIDs(fs))
 	}
 }
 
 func TestBriefLint_SleepThreshold(t *testing.T) {
 	cases := map[string]bool{
 		"After the build, sleep 60 and then read the log.": true,
-		"sleep 2m then check":                               true,
-		"Run sleep 2 && curl -s localhost:5173 to settle.":  false,
-		"Do not sleep 60 between checks.":                   false,
+		"sleep 2m then check":                              true,
+		"Run sleep 2 && curl -s localhost:5173 to settle.": false,
+		"Do not sleep 60 between checks.":                  false,
 	}
 	for brief, want := range cases {
 		if got := blHas(briefLint("Agent", brief, "", false), "sleep_wait"); got != want {

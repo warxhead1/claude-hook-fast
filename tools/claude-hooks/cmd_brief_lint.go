@@ -50,7 +50,12 @@ const blExe = `(?:(?:python3?|bash|sh|nohup|sqlite3|go|cargo|make|npm|node|pytes
 var (
 	blWrapperRE = regexp.MustCompile(`\b(?:nice\s+(?:-n\s*-?\d+|-\d+|--adjustment|` + blExe + `)|ionice\s+-c\s*\d|setsid\s+(?:-[a-z]+\s+)*` + blExe + `)`)
 	blGitPipeRE = regexp.MustCompile(`\|\s*git\s+[a-z]|\$\(\s*git\s+[a-z]`)
-	blReportRE  = regexp.MustCompile(`(?i)\breport\.md\b|\b(?:write|save|put)\s+(?:the\s+|a\s+|your\s+)?(?:full\s+|final\s+)?(?:report|findings|write-up)\s+(?:to|in|into|at|under)\b`)
+	// Claude Code (2.1.332 Write.validateInput) refuses a subagent Write whose
+	// basename matches ^(REPORT|SUMMARY|FINDINGS|ANALYSIS).*\.md$ (case-insensitive).
+	// Every other file name passes, so only those names are findings.
+	blReportRE  = regexp.MustCompile(`(?i)(?:^|[\s/` + "`" + `'"(])((?:report|summary|findings|analysis)[^\s/` + "`" + `'")]*\.md)\b`)
+	blReadRE    = regexp.MustCompile(`(?i)\b(?:read|reads|reading|see|open)\b`)
+	blWriteRE   = regexp.MustCompile(`(?i)\b(?:write|writes|save|put|create|persist)\b`)
 	blSleepRE   = regexp.MustCompile(`\bsleep\s+(\d+)([smh]?)\b`)
 	blBaseRE    = regexp.MustCompile(`\borigin/[A-Za-z0-9._/-]+`)
 	blIsoRE     = regexp.MustCompile(`isolation\s*:\s*['"]worktree['"]`)
@@ -90,11 +95,9 @@ func briefLint(tool, text, agentType string, isolated bool) []briefFinding {
 				"worktree agents branch from origin/HEAD, not from your branch. Name the base and have the agent run git merge --ff-only origin/<branch> first."})
 		}
 	}
-	if agentType != "report-writer" {
-		if s, ok := blFirstLive(text, blReportRE); ok {
-			add(briefFinding{"report_file", s,
-				"Claude Code blocks subagent report-file writes ('return findings as text'; 12 blocked report.md writes in 8 lanes). Ask for the findings in the final text or structured return and persist them yourself."})
-		}
+	if s, ok := blReportName(text); ok {
+		add(briefFinding{"report_file", s,
+			"Claude Code refuses a subagent Write whose file name starts with REPORT, SUMMARY, FINDINGS or ANALYSIS and ends in .md. Any other name passes: use <topic>.md, such as audit.md or lane-efficiency.md."})
 	}
 	for _, m := range blSleepRE.FindAllStringSubmatchIndex(text, -1) {
 		if blNegated(text, m[0]) {
@@ -128,6 +131,46 @@ func briefLint(tool, text, agentType string, isolated bool) []briefFinding {
 
 // blFirstLive returns the first match of re that is not in a negated sentence
 // ("don't use nice -n 10", or a list item under "Avoid these:").
+// blReportName finds a blocked report file name the brief asks a lane to write.
+// A name in a sentence that only reads it, or that forbids it, is skipped.
+func blReportName(text string) (string, bool) {
+	for _, m := range blReportRE.FindAllStringSubmatchIndex(text, -1) {
+		pos := m[2]
+		if blNegated(text, pos) {
+			continue
+		}
+		sent := text[blSentenceStart(text, pos):blSentenceEnd(text, m[3])]
+		if blReadRE.MatchString(sent) && !blWriteRE.MatchString(sent) {
+			continue
+		}
+		return blSnippet(text, pos), true
+	}
+	return "", false
+}
+
+// blSentenceStart returns where the sentence holding pos begins.
+func blSentenceStart(text string, pos int) int {
+	lineStart := strings.LastIndexByte(text[:pos], '\n') + 1
+	sent := lineStart
+	for _, sep := range []string{". ", "? ", "! ", "; "} {
+		if i := strings.LastIndex(text[lineStart:pos], sep); i >= 0 && lineStart+i+len(sep) > sent {
+			sent = lineStart + i + len(sep)
+		}
+	}
+	return sent
+}
+
+// blSentenceEnd returns where the sentence holding pos ends.
+func blSentenceEnd(text string, pos int) int {
+	end := len(text)
+	for _, sep := range []string{"\n", ". ", "? ", "! ", "; "} {
+		if i := strings.Index(text[pos:], sep); i >= 0 && pos+i < end {
+			end = pos + i
+		}
+	}
+	return end
+}
+
 func blFirstLive(text string, re *regexp.Regexp) (string, bool) {
 	for _, m := range re.FindAllStringIndex(text, -1) {
 		if !blNegated(text, m[0]) {
@@ -142,12 +185,7 @@ func blFirstLive(text string, re *regexp.Regexp) (string, bool) {
 // A list item also inherits the negation of its lead-in line.
 func blNegated(text string, pos int) bool {
 	lineStart := strings.LastIndexByte(text[:pos], '\n') + 1
-	sent := lineStart
-	for _, sep := range []string{". ", "? ", "! ", "; "} {
-		if i := strings.LastIndex(text[lineStart:pos], sep); i >= 0 && lineStart+i+len(sep) > sent {
-			sent = lineStart + i + len(sep)
-		}
-	}
+	sent := blSentenceStart(text, pos)
 	if blNegRE.MatchString(text[sent:pos]) {
 		return true
 	}
