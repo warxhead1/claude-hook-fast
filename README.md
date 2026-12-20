@@ -139,6 +139,37 @@ Build and install: `make install-steward`.
 
 See `docs/design-budget-steward.md` for the full design, signal inventory, policy, and rollout ladder.
 
+### `buildtrace` (`cmd/buildtrace/`, `internal/buildtrace/`)
+Host-wide build and test measurement. Stdlib only, no dependency on the rest of this
+repo, so it can move to a shared-tooling home.
+
+- `buildtrace exec [--tool T] [--verb V] -- <tool> args` forks the tool, reads identity
+  while it runs, waits with `wait4` and appends one JSON line (tool, verb, wall, user and
+  system CPU, max RSS, exit or signal, cwd, git checkout and canonical repo, who ran it,
+  sccache delta for cargo) to `~/data2/buildtrace/spool/runs-YYYY-MM-DD.jsonl` with
+  O_APPEND. No network and no subprocess on the hot path.
+- Installed under a tool's name (`make install-buildtrace` copies it to `go`, `make`,
+  `npm`, `pytest`, `python3`, `python`, `blender` in `~/.local/bin`) it runs as a shim:
+  it finds the next tool of that name on PATH and traces it. Calls that are not builds
+  (`go env`, `go list`, `python3 script.py`, GUI `blender`) exec the tool directly.
+- The tool keeps its stdin, tty, env (plus `BUILDTRACE_RUN`, the run id nested runs
+  record as `parent`), exit code and signals. Forwarded: TERM, HUP, INT and QUIT (when
+  not from the terminal), USR1, USR2, ALRM. A tool killed by a signal kills the wrapper
+  by the same signal. A SIGKILLed wrapper takes the tool down (Pdeathsig).
+- Safety: if the spool cannot be opened, or anything panics before the tool starts, the
+  tool is exec'd untraced. A failure after the start only loses the record.
+  Kill switches: `BUILDTRACE_OFF=1`, or a file `~/data2/buildtrace/off`.
+- `buildtrace publish` reads the spool from its cursor, adds the HEAD tree hash and the
+  cargo-pool decision (`~/data2/cargo-build/events.jsonl`, joined on pid), and pipes
+  batches of 200 to `nervous publish-batch bus.build.run.v1`, plus one
+  `bus.build.summary.v1` (the 24 h query) per run with new data or every 15 minutes.
+  The nervous-bus adapter `adapters/buildtrace` runs it on a user timer.
+- `buildtrace query [--since 24h] [--repo R] [--runs]` prints totals per repo and
+  worktree, slowest verbs, cache hit rates and who builds most, as JSON.
+
+Tests: `go test ./internal/buildtrace` (exit codes, signals, stdio, broken spool,
+worktree identity for a bare repo and a clone, publisher batching).
+
 ## Build
 
 ```bash

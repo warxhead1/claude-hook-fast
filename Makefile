@@ -15,7 +15,8 @@ TS  := $(shell date +%Y%m%d-%H%M%S)
 
 .PHONY: build test install install-claude-hook-fast install-codex-hook \
         install-codex-host-policy check-codex-host-policy \
-        install-hearth-loom-hook install-agy-hook install-steward clean-baks
+        install-hearth-loom-hook install-agy-hook install-steward clean-baks \
+        install-buildtrace uninstall-buildtrace
 
 build:
 	$(GO) build ./...
@@ -70,6 +71,33 @@ install-agy-hook:
 	@[ -f "$(BIN)/agy-hook-go" ] && cp -p "$(BIN)/agy-hook-go" "$(BIN)/agy-hook-go.bak-$(TS)" || true
 	mv -f "$(BIN)/.agy-hook-go.new" "$(BIN)/agy-hook-go"
 	@echo "  agy-hook-go -> $(BIN)/agy-hook-go"
+
+# buildtrace: one static binary, installed once as `buildtrace` and once per shim
+# name. Shims are copies, not symlinks: an installer that later writes a real
+# tool to the same path replaces our copy instead of writing through a symlink
+# into the binary. A path is only replaced when it is missing or already ours
+# (it carries the shim marker). BUILDTRACE_SHIMS overrides the name list.
+BUILDTRACE_SHIMS ?= go make npm pytest python3 python blender
+
+install-buildtrace:
+	$(GO) test ./internal/buildtrace
+	@mkdir -p "$(BIN)"
+	CGO_ENABLED=0 $(GO) build -trimpath -ldflags='-s -w' -o "$(BIN)/.buildtrace.new" ./cmd/buildtrace
+	@set -e; for n in buildtrace $(BUILDTRACE_SHIMS); do \
+	  dst="$(BIN)/$$n"; \
+	  if [ -e "$$dst" ] && ! grep -aq buildtrace-shim-marker-v1 "$$dst"; then \
+	    echo "  skip $$n: $$dst is not a buildtrace copy"; continue; fi; \
+	  cp -p "$(BIN)/.buildtrace.new" "$(BIN)/.$$n.bt-new" && mv -f "$(BIN)/.$$n.bt-new" "$$dst"; \
+	  echo "  $$n -> $$dst"; \
+	done
+	@rm -f "$(BIN)/.buildtrace.new"
+
+# Removes every shim copy (only files that carry the marker) and the binary.
+uninstall-buildtrace:
+	@for n in buildtrace $(BUILDTRACE_SHIMS); do \
+	  dst="$(BIN)/$$n"; \
+	  if [ -f "$$dst" ] && grep -aq buildtrace-shim-marker-v1 "$$dst"; then rm -f "$$dst"; echo "  removed $$dst"; fi; \
+	done
 
 install-steward: test
 	@mkdir -p "$(BIN)"
