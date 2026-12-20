@@ -80,7 +80,15 @@ func quant(xs []float64) Quantiles {
 	return Quantiles{P50: round3(at(0.5)), P95: round3(at(0.95)), Max: round3(xs[len(xs)-1])}
 }
 
+// A test that builds a throwaway repo would fill the per-repo table with one row per temp dir.
+func scratchPath(p string) bool {
+	return strings.HasPrefix(p, "/tmp/") || strings.Contains(p, "/pytest-of-") || strings.Contains(p, "/data2/tmp/")
+}
+
 func repoOf(r Record) string {
+	if scratchPath(worktreeOf(r)) {
+		return "(test scratch)"
+	}
 	if r.Git != nil && r.Git.Repo != "" {
 		return r.Git.Repo
 	}

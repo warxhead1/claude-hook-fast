@@ -232,6 +232,13 @@ func TestJoinCargoPoolAndSummary(t *testing.T) {
 	if s.Who[0].Key != "claude:1" {
 		t.Fatalf("who: %+v", s.Who)
 	}
+	scratch := []Record{
+		{ID: "s1", Start: start.Format(time.RFC3339Nano), Git: &GitID{Repo: "c", Toplevel: "/home/e/tmp/pytest-of-e/pytest-4/t0/c"}},
+		{ID: "s2", Start: start.Format(time.RFC3339Nano), Cwd: "/tmp/go-build1"},
+	}
+	if s2 := summarize(scratch, fixedNow.Add(-time.Hour), fixedNow, 10); len(s2.ByRepo) != 1 || s2.ByRepo[0].Key != "(test scratch)" {
+		t.Fatalf("scratch repos: %+v", s2.ByRepo)
+	}
 	b, _ := json.Marshal(s)
 	if len(b) > 16384 || !strings.Contains(string(b), `"top_level_runs":2`) {
 		t.Fatalf("summary json %d bytes", len(b))
