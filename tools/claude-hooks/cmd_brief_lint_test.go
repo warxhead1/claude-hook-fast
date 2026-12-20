@@ -224,3 +224,34 @@ func TestBriefLint_NegatedListLeadIn(t *testing.T) {
 		t.Fatalf("list under a neutral lead-in not flagged: %q", blIDs(fs))
 	}
 }
+
+func TestBriefLint_OpenPRAndCIWait(t *testing.T) {
+	fire := map[string]string{
+		"Commit, push, and open a PR against main.":             "open_pr",
+		"When done, run gh pr create --fill.":                   "open_pr",
+		"Create a draft pull request for review.":               "open_pr",
+		"Then wait for CI to pass before reporting.":            "ci_wait",
+		"Poll the checks every few minutes.":                    "ci_wait",
+		"Run gh pr checks 12 --watch and merge when green.":     "ci_wait",
+		"Merge the PR only after waiting on the status checks.": "ci_wait",
+		"Use gh run watch to follow the workflow.":              "ci_wait",
+		"Keep going until CI is green.":                         "ci_wait",
+	}
+	for brief, id := range fire {
+		if fs := briefLint("Agent", brief, "sonnet-worker", false); !blHas(fs, id) {
+			t.Errorf("%q: want %s, got %q", brief, id, blIDs(fs))
+		}
+	}
+	quiet := []string{
+		"Do not open a PR. Run the gate, then push to main.",
+		"Never wait for CI: the gate receipt covers the tree.",
+		"Avoid these:\n- open a pull request\n- poll the checks",
+		"Report the PR URL if the repo needs one.",
+		"Read the CI logs of run 123 and fix the failure.",
+	}
+	for _, brief := range quiet {
+		if fs := briefLint("Agent", brief, "sonnet-worker", false); blHas(fs, "open_pr") || blHas(fs, "ci_wait") {
+			t.Errorf("%q: want no open_pr/ci_wait, got %q", brief, blIDs(fs))
+		}
+	}
+}

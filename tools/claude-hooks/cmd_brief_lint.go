@@ -63,6 +63,10 @@ var (
 	blNegRE     = regexp.MustCompile(`(?i)\b(?:don'?t|do not|never|no|not|avoid|instead of|without|stop|refus\w*|blocked|denied)\b`)
 	blListRE    = regexp.MustCompile(`^\s*(?:[-*•]|\d+[.)])\s`)
 	blBuilderRE = regexp.MustCompile(`=>|\bfunction\b\s*[\w$]*\s*\(\s*[\w$]`)
+	// Eric ruling 2026-12-19 (memory-global/no-prs.md): lanes land on the trunk
+	// after the local gate and never wait on CI the gate receipt covers.
+	blOpenPRRE = regexp.MustCompile(`(?i)\bgh\s+pr\s+create\b|\b(?:open|opens|opening|create|raise|file|submit)\s+(?:a|an|the|your|one)\s+(?:new\s+)?(?:draft\s+)?(?:PR|pull\s+request)\b`)
+	blCIWaitRE = regexp.MustCompile(`(?i)\b(?:wait(?:s|ing)?|block(?:s|ing)?)\s+(?:for|on|until)\s+(?:the\s+|its\s+|your\s+)?(?:CI|checks?|status\s+checks?|GitHub\s+Actions|workflow\s+runs?)\b|\bpoll(?:s|ing)?\s+(?:the\s+|its\s+)?(?:CI|checks?|workflow|gh\s+run)\b|\bgh\s+pr\s+checks\b[^\n]*--watch|\bgh\s+run\s+watch\b|\buntil\s+(?:the\s+)?(?:CI|checks?)\s+(?:is\s+|are\s+|goes\s+|go\s+|turns?\s+)?(?:green|pass)`)
 )
 
 // briefLint returns the findings for one dispatch. text is the Agent prompt or
@@ -98,6 +102,14 @@ func briefLint(tool, text, agentType string, isolated bool) []briefFinding {
 	if s, ok := blReportName(text); ok {
 		add(briefFinding{"report_file", s,
 			"Claude Code refuses a subagent Write whose file name starts with REPORT, SUMMARY, FINDINGS or ANALYSIS and ends in .md. Any other name passes: use <topic>.md, such as audit.md or lane-efficiency.md."})
+	}
+	if s, ok := blFirstLive(text, blOpenPRRE); ok {
+		add(briefFinding{"open_pr", s,
+			"Eric's repos land without PRs (memory-global/no-prs.md). Tell the lane to run the local gate, which writes a gate-receipt, then merge into the trunk and push."})
+	}
+	if s, ok := blFirstLive(text, blCIWaitRE); ok {
+		add(briefFinding{"ci_wait", s,
+			"CI runs the same gate on this same box, and it skips jobs a gate-receipt covers. Tell the lane to land once its local gate is green, and never to wait on or poll CI."})
 	}
 	for _, m := range blSleepRE.FindAllStringSubmatchIndex(text, -1) {
 		if blNegated(text, m[0]) {
