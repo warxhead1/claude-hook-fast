@@ -251,7 +251,7 @@ func bashToolInput(t *testing.T, command string) json.RawMessage {
 func TestClaimGateHarnessSlangEditThenStopWithoutVerifyFlagged(t *testing.T) {
 	bin := buildBeadClaimGateHarnessBinary(t)
 	home := t.TempDir()
-	sessionID := "harness-frozen-slang-01"
+	sessionID := harnessSessionID("harness-frozen-slang-01")
 	statePath := "/tmp/claude-claim-gate-" + sessionID + ".json"
 	t.Cleanup(func() { _ = os.Remove(statePath) })
 
@@ -292,7 +292,7 @@ func TestClaimGateHarnessSlangEditThenStopWithoutVerifyFlagged(t *testing.T) {
 func TestClaimGateHarnessBlockModeViaConfigFlag(t *testing.T) {
 	bin := buildBeadClaimGateHarnessBinary(t)
 	home := t.TempDir()
-	sessionID := "harness-frozen-block-01"
+	sessionID := harnessSessionID("harness-frozen-block-01")
 	statePath := "/tmp/claude-claim-gate-" + sessionID + ".json"
 	t.Cleanup(func() { _ = os.Remove(statePath) })
 
@@ -314,7 +314,7 @@ func TestClaimGateHarnessBlockModeViaConfigFlag(t *testing.T) {
 func TestClaimGateHarnessSameSessionAfterDiagnosePasses(t *testing.T) {
 	bin := buildBeadClaimGateHarnessBinary(t)
 	home := t.TempDir()
-	sessionID := "harness-frozen-diagnose-01"
+	sessionID := harnessSessionID("harness-frozen-diagnose-01")
 	statePath := "/tmp/claude-claim-gate-" + sessionID + ".json"
 	t.Cleanup(func() { _ = os.Remove(statePath) })
 
@@ -345,7 +345,7 @@ func TestClaimGateHarnessSameSessionAfterDiagnosePasses(t *testing.T) {
 func TestClaimGateHarnessDocsOnlySessionNeverFlagged(t *testing.T) {
 	bin := buildBeadClaimGateHarnessBinary(t)
 	home := t.TempDir()
-	sessionID := "harness-frozen-docs-01"
+	sessionID := harnessSessionID("harness-frozen-docs-01")
 	statePath := "/tmp/claude-claim-gate-" + sessionID + ".json"
 	_ = os.Remove(statePath)
 	t.Cleanup(func() { _ = os.Remove(statePath) })
@@ -374,7 +374,7 @@ func TestClaimGateHarnessDocsOnlySessionNeverFlagged(t *testing.T) {
 func TestClaimGateHarnessHandbackEscapeDischarges(t *testing.T) {
 	bin := buildBeadClaimGateHarnessBinary(t)
 	home := t.TempDir()
-	sessionID := "harness-frozen-handback-01"
+	sessionID := harnessSessionID("harness-frozen-handback-01")
 	statePath := "/tmp/claude-claim-gate-" + sessionID + ".json"
 	t.Cleanup(func() { _ = os.Remove(statePath) })
 
@@ -399,7 +399,7 @@ func TestClaimGateHarnessHandbackEscapeDischarges(t *testing.T) {
 func TestClaimGateHarnessNoStateFileFailsOpenFrozen(t *testing.T) {
 	bin := buildBeadClaimGateHarnessBinary(t)
 	home := t.TempDir()
-	sessionID := "harness-frozen-no-state-01"
+	sessionID := harnessSessionID("harness-frozen-no-state-01")
 	statePath := "/tmp/claude-claim-gate-" + sessionID + ".json"
 	_ = os.Remove(statePath)
 	t.Cleanup(func() { _ = os.Remove(statePath) })
@@ -416,7 +416,7 @@ func TestClaimGateHarnessNoStateFileFailsOpenFrozen(t *testing.T) {
 func TestClaimGateHarnessCorruptStateFailsOpenFrozen(t *testing.T) {
 	bin := buildBeadClaimGateHarnessBinary(t)
 	home := t.TempDir()
-	sessionID := "harness-frozen-corrupt-01"
+	sessionID := harnessSessionID("harness-frozen-corrupt-01")
 	statePath := "/tmp/claude-claim-gate-" + sessionID + ".json"
 	if err := os.WriteFile(statePath, []byte("{not json"), 0o644); err != nil {
 		t.Fatal(err)
