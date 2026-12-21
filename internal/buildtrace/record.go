@@ -36,6 +36,8 @@ type Record struct {
 	Who      Who      `json:"who"`
 	Cache    *Cache   `json:"cache,omitempty"`
 	Partial  bool     `json:"partial,omitempty"`
+
+	Admit *AdmitRecord `json:"admit,omitempty"` // headless Blender only
 }
 
 // Cache holds the cache facts that are cheap to get.

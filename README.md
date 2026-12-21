@@ -159,6 +159,19 @@ repo, so it can move to a shared-tooling home.
 - Safety: if the spool cannot be opened, or anything panics before the tool starts, the
   tool is exec'd untraced. A failure after the start only loses the record.
   Kill switches: `BUILDTRACE_OFF=1`, or a file `~/data2/buildtrace/off`.
+- The shim holds a headless Blender until the box has memory for it (`admit.go`). It
+  predicts the peak as the largest of the last 10 runs of the same script and repo in
+  the spool (under 1 GB starts at once, unknown counts as 3 GB), and admits when
+  MemAvailable covers it plus a reserve and what running jobs have not yet touched.
+  Waiters go in order; a small job may pass a large one for 2 minutes. After 15 minutes
+  it starts anyway. It never refuses or kills, and any fault starts the tool.
+  Interactive Blender and Blender inside an admitted job (or `FORGE_ADMITTED`) never
+  wait. Off: `BUILDTRACE_ADMIT_OFF=1`, or a file `~/data2/buildtrace/admit-off`.
+  Dials: `BUILDTRACE_ADMIT_RESERVE_MB` (4096), `BUILDTRACE_ADMIT_LIMIT_MB` (most that
+  admitted jobs may hold together; unset), `BUILDTRACE_ADMIT_MAX_WAIT` (15m),
+  `BUILDTRACE_ADMIT_PATIENCE` (2m), `BUILDTRACE_ADMIT_POLL` (3s). State is in
+  `~/data2/buildtrace/admit/`. Each record carries `admit.wait_s`, and
+  `buildtrace query` totals it under `admission`.
 - `buildtrace publish` reads the spool from its cursor, adds the HEAD tree hash and the
   cargo-pool decision (`~/data2/cargo-build/events.jsonl`, joined on pid), and pipes
   batches of 200 to `nervous publish-batch bus.build.run.v1`, plus one

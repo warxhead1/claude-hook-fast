@@ -28,6 +28,36 @@ type Summary struct {
 	Who          []Row        `json:"who"`
 	Cache        CacheSummary `json:"cache"`
 	OverheadUs   Quantiles    `json:"pre_exec_us"`
+
+	Admission AdmissionSummary `json:"admission"`
+}
+
+// AdmissionSummary totals what the memory gate cost, nested runs included.
+type AdmissionSummary struct {
+	Gated    int     `json:"gated_runs"`
+	Waited   int     `json:"waited_runs"`
+	WaitS    float64 `json:"wait_s"`
+	MaxWaitS float64 `json:"max_wait_s"`
+	Timeouts int     `json:"timeouts"`
+	Faults   int     `json:"faults"`
+}
+
+func (a *AdmissionSummary) add(r *AdmitRecord) {
+	if r == nil {
+		return
+	}
+	a.Gated++
+	if r.WaitS >= 1 || r.Outcome == "waited" || r.Outcome == "timeout" {
+		a.Waited++
+	}
+	a.WaitS = round3(a.WaitS + r.WaitS)
+	a.MaxWaitS = max(a.MaxWaitS, r.WaitS)
+	switch r.Outcome {
+	case "timeout":
+		a.Timeouts++
+	case "fault":
+		a.Faults++
+	}
 }
 
 type Row struct {
@@ -150,6 +180,7 @@ func summarize(recs []Record, since, until time.Time, limit int) Summary {
 	for _, r := range recs {
 		verbs[vk{r.Tool, r.Verb, repoOf(r)}] = append(verbs[vk{r.Tool, r.Verb, repoOf(r)}], r)
 		pre = append(pre, float64(r.PreUs))
+		s.Admission.add(r.Admit)
 		if r.Cache != nil && r.Cache.CargoPool != nil {
 			pool[r.Cache.CargoPool.Event]++
 			if r.Cache.CargoPool.Event == "miss" {

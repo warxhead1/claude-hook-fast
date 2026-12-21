@@ -160,13 +160,20 @@ func traceRun(real string, args []string, tool, verb, dir string) (code int) {
 		}
 	}()
 
+	// Headless Blender may wait here for memory; nothing else does.
+	admission, release := admit(real, args, verb, dir)
+	var waited time.Duration
+	if admission != nil {
+		waited = time.Duration(admission.WaitS * float64(time.Second))
+	}
+
 	testHook("open")
-	spool := openSpool(t0)
+	spool := openSpool(time.Now())
 	if spool < 0 {
 		execDirect(real, args)
 	}
 
-	rec := &Record{V: 1, ID: newID(t0), Tool: tool, Verb: verb, Argv: redactArgs(args), Pid: os.Getpid()}
+	rec := &Record{V: 1, ID: newID(t0.Add(waited)), Tool: tool, Verb: verb, Argv: redactArgs(args), Pid: os.Getpid(), Admit: admission}
 	rec.Parent = os.Getenv("BUILDTRACE_RUN")
 	env := withRun(os.Environ(), rec.ID)
 
@@ -186,6 +193,7 @@ func traceRun(real string, args []string, tool, verb, dir string) (code int) {
 	if err != nil {
 		spool.Close()
 		if errors.Is(err, syscall.ENOENT) {
+			release()
 			fmt.Fprintf(os.Stderr, "buildtrace: %s: %v\n", real, err)
 			return 127
 		}
@@ -193,7 +201,7 @@ func traceRun(real string, args []string, tool, verb, dir string) (code int) {
 	}
 	started = true
 	start := time.Now()
-	rec.PreUs = start.Sub(t0).Microseconds()
+	rec.PreUs = max(0, start.Sub(t0)-waited).Microseconds() // the gate's own wait is in admit.wait_s
 	id := safeIdentity(dir, tool, verb)
 
 	var ws syscall.WaitStatus
@@ -225,6 +233,7 @@ func traceRun(real string, args []string, tool, verb, dir string) (code int) {
 	}
 	end := time.Now()
 	signal.Stop(signals)
+	release()
 
 	code, sig := exitOf(ws)
 	finish(spool, rec, &ru, start, end, code, sig, id)
