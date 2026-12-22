@@ -43,7 +43,7 @@ func testGate(t *testing.T, f *fakeProcs, pid int) (*gate, *[]string) {
 	now := time.Unix(1000, 0)
 	said := &[]string{}
 	cfg := admitConfig{dir: t.TempDir(), reserve: 4 * gib, maxWait: 15 * time.Minute,
-		patience: 2 * time.Minute, poll: 3 * time.Second, lockWait: time.Second}
+		patience: 2 * time.Minute, gap: time.Minute, idle: 30 * time.Second, poll: 3 * time.Second, lockWait: time.Second}
 	return &gate{cfg: cfg, view: f, pid: pid, beat: func() {},
 		now:   func() time.Time { return now },
 		sleep: func(d time.Duration) { now = now.Add(d) },
@@ -109,13 +109,30 @@ func TestGateWaitsForReservedMemory(t *testing.T) {
 }
 
 func TestGateTimeoutStartsAnyway(t *testing.T) {
-	g, said := testGate(t, &fakeProcs{avail: 1 * gib, rss: map[int]int64{100: 0}}, 100)
+	g, said := testGate(t, &fakeProcs{avail: 1 * gib, rss: map[int]int64{100: 0, 200: 0}}, 100)
+	hold(t, g, 200, gib)
 	r, err := g.wait(3*gib, "v")
 	if err != nil || r.Outcome != "timeout" || r.WaitS != 900 || len(*said) != 1 {
 		t.Fatalf("got %+v %v %d lines", r, err, len(*said))
 	}
-	if s := readState(t, g.cfg); len(s.Running) != 1 || len(s.Queue) != 0 {
+	if s := readState(t, g.cfg); len(s.Running) != 2 || len(s.Queue) != 0 || s.Forced == nil || s.Forced.Pid != 100 {
 		t.Fatalf("a timed-out job is counted as running: %+v", s)
+	}
+}
+
+// The next forced start waits for the last one to reach its peak, or for gap.
+func TestForcedStartsSettle(t *testing.T) {
+	now := time.Unix(1000, 0)
+	last := &ticket{Pid: 7, Need: 3 * gib, Since: now.UnixMilli()}
+	for name, tc := range map[string]struct {
+		rss   int64
+		after time.Duration
+		want  bool
+	}{"still growing": {2 * gib, 59 * time.Second, false}, "at its peak": {3 * gib, time.Second, true},
+		"gap passed": {0, time.Minute, true}} {
+		if got := forcedSettled(last, map[int]int64{7: tc.rss}, now.Add(tc.after), time.Minute); got != tc.want {
+			t.Errorf("%s: %v", name, got)
+		}
 	}
 }
 

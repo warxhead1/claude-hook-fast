@@ -163,12 +163,17 @@ repo, so it can move to a shared-tooling home.
   predicts the peak as the largest of the last 10 runs of the same script and repo in
   the spool (under 1 GB starts at once, unknown counts as 3 GB), and admits when
   MemAvailable covers it plus a reserve and what running jobs have not yet touched.
-  Waiters go in order; a small job may pass a large one for 2 minutes. After 15 minutes
-  it starts anyway. It never refuses or kills, and any fault starts the tool.
+  Waiters go in order; a small job may pass a large one for 2 minutes. When no admitted
+  job is running, the first waiter starts after 30 s. After 15 minutes the waiters start
+  anyway, one at a time: the next once the last has reached its predicted peak or ended,
+  or after 60 s. Ten waiters are all running within 25.5 minutes. A job whose caller holds
+  `gpu.lock` (or `$GPU_LOCK`) is counted but never held. It never refuses or kills, and any
+  fault starts the tool.
   Interactive Blender and Blender inside an admitted job (or `FORGE_ADMITTED`) never
   wait. Off: `BUILDTRACE_ADMIT_OFF=1`, or a file `~/data2/buildtrace/admit-off`.
   Dials: `BUILDTRACE_ADMIT_RESERVE_MB` (4096), `BUILDTRACE_ADMIT_LIMIT_MB` (most that
   admitted jobs may hold together; unset), `BUILDTRACE_ADMIT_MAX_WAIT` (15m),
+  `BUILDTRACE_ADMIT_GAP` (60s), `BUILDTRACE_ADMIT_IDLE` (30s),
   `BUILDTRACE_ADMIT_PATIENCE` (2m), `BUILDTRACE_ADMIT_POLL` (3s). State is in
   `~/data2/buildtrace/admit/`. Each record carries `admit.wait_s`, and
   `buildtrace query` totals it under `admission`.

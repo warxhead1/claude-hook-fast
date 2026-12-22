@@ -40,7 +40,7 @@ const (
 type AdmitRecord struct {
 	PredictedMB int64   `json:"predicted_mb"`
 	WaitS       float64 `json:"wait_s"`
-	Outcome     string  `json:"outcome"` // small, fits, waited, timeout, forge, fault
+	Outcome     string  `json:"outcome"` // small, fits, waited, alone, timeout, forge, gpu, fault
 	Fault       string  `json:"fault,omitempty"`
 }
 
@@ -48,7 +48,9 @@ type admitConfig struct {
 	dir      string        // state directory
 	reserve  int64         // MemAvailable kept free on top of the predicted peaks
 	limit    int64         // most that admitted jobs may hold together; 0 means no such cap
-	maxWait  time.Duration // then the job starts anyway
+	maxWait  time.Duration // then the job starts anyway, one at a time
+	gap      time.Duration // longest that one such start holds back the next
+	idle     time.Duration // wait when nothing admitted runs, so waiting frees nothing
 	patience time.Duration // a waiter older than this holds its memory against later ones
 	poll     time.Duration
 	lockWait time.Duration
@@ -74,6 +76,8 @@ func loadAdmitConfig() admitConfig {
 		reserve:  envMB("BUILDTRACE_ADMIT_RESERVE_MB", 4096*mib),
 		limit:    envMB("BUILDTRACE_ADMIT_LIMIT_MB", 0),
 		maxWait:  envDuration("BUILDTRACE_ADMIT_MAX_WAIT", 15*time.Minute),
+		gap:      envDuration("BUILDTRACE_ADMIT_GAP", time.Minute),
+		idle:     envDuration("BUILDTRACE_ADMIT_IDLE", 30*time.Second),
 		patience: envDuration("BUILDTRACE_ADMIT_PATIENCE", 2*time.Minute),
 		poll:     envDuration("BUILDTRACE_ADMIT_POLL", 3*time.Second),
 		// Long, because on a swapping box a lock holder can stall for seconds,
@@ -129,6 +133,8 @@ type ticket struct {
 type admitState struct {
 	Running []ticket `json:"running"`
 	Queue   []ticket `json:"queue"` // arrival order
+	// Forced is the last job started at maxWait, with Since as its start.
+	Forced *ticket `json:"forced,omitempty"`
 }
 
 // staleAfter drops a waiter's claim when it stopped polling (frozen or hung).
@@ -138,18 +144,26 @@ func (s *admitState) prune(v procView) {
 	dead := func(t ticket) bool { return v.start(t.Pid) != t.Start || t.Start == 0 }
 	s.Running = slices.DeleteFunc(s.Running, dead)
 	s.Queue = slices.DeleteFunc(s.Queue, dead)
+	if s.Forced != nil && dead(*s.Forced) {
+		s.Forced = nil
+	}
 }
 
 func (s *admitState) drop(pid int) {
 	mine := func(t ticket) bool { return t.Pid == pid }
 	s.Running = slices.DeleteFunc(s.Running, mine)
 	s.Queue = slices.DeleteFunc(s.Queue, mine)
+	if s.Forced != nil && s.Forced.Pid == pid {
+		s.Forced = nil
+	}
 }
 
 type verdict struct {
 	ok           bool
 	free         int64 // room for this job after running jobs, reserve and earlier waiters
 	place, total int
+	head         bool // no live waiter is ahead
+	rss          map[int]int64
 }
 
 // decide says whether the queued job `me` may start now. Earlier waiters keep
@@ -174,7 +188,7 @@ func decide(s *admitState, me int, avail int64, v procView, now time.Time, c adm
 	if c.limit > 0 {
 		free = min(free, c.limit-held)
 	}
-	out := verdict{total: len(s.Queue), place: len(s.Queue)}
+	out := verdict{total: len(s.Queue), place: len(s.Queue), head: true, rss: rss}
 	for i, t := range s.Queue {
 		if t.Pid == me {
 			out.place, out.free, out.ok = i+1, free, t.Need <= free
@@ -183,6 +197,7 @@ func decide(s *admitState, me int, avail int64, v procView, now time.Time, c adm
 		if now.Sub(time.UnixMilli(t.Seen)) > staleAfter {
 			continue
 		}
+		out.head = false
 		if t.Need <= free || now.Sub(time.UnixMilli(t.Since)) >= c.patience {
 			free -= t.Need
 		}
@@ -274,7 +289,7 @@ func (g *gate) wait(need int64, verb string) (rec AdmitRecord, err error) {
 		var running int
 		now := g.now()
 		waited := now.Sub(t0)
-		timedOut := waited >= g.cfg.maxWait
+		start := "" // why the job may start now
 		err = withState(g.cfg, g.view, func(s *admitState) {
 			me.Seen = now.UnixMilli()
 			if i := slices.IndexFunc(s.Queue, func(t ticket) bool { return t.Pid == g.pid }); i >= 0 {
@@ -284,9 +299,22 @@ func (g *gate) wait(need int64, verb string) (rec AdmitRecord, err error) {
 			}
 			d = decide(s, g.pid, avail, g.view, now, g.cfg)
 			running = len(s.Running)
-			if d.ok || timedOut {
+			switch {
+			case d.ok:
+				start = "waited"
+			case d.head && running == 0 && waited >= g.cfg.idle:
+				start = "alone" // nothing of ours will free any memory
+			case d.head && waited >= g.cfg.maxWait && forcedSettled(s.Forced, d.rss, now, g.cfg.gap):
+				start = "timeout"
+			}
+			if start != "" {
 				s.drop(g.pid)
 				s.Running = append(s.Running, me)
+			}
+			if start == "timeout" {
+				forced := me
+				forced.Since = now.UnixMilli()
+				s.Forced = &forced
 			}
 		})
 		if err != nil {
@@ -294,23 +322,30 @@ func (g *gate) wait(need int64, verb string) (rec AdmitRecord, err error) {
 		}
 		rec.WaitS = round3(waited.Seconds())
 		switch {
-		case d.ok && !said:
+		case start == "waited" && !said:
 			rec.Outcome = "fits"
 			return rec, nil
-		case d.ok:
-			rec.Outcome = "waited"
-			return rec, nil
-		case timedOut:
-			rec.Outcome = "timeout"
+		case start != "":
+			rec.Outcome = start
 			return rec, nil
 		}
 		if !said {
 			said = true
-			g.say(fmt.Sprintf("buildtrace: blender waits for memory: needs %.1f GB, %.1f GB free (%d running, reserve %.1f GB), place %d of %d, starts anyway after %s\n",
-				gb(need), gb(max(0, d.free)), running, gb(g.cfg.reserve), d.place, d.total, g.cfg.maxWait))
+			g.say(fmt.Sprintf("buildtrace: blender waits for memory: needs %.1f GB, %.1f GB free (%d running, reserve %.1f GB), place %d of %d, starts after %s if nothing admitted runs, else in turn after %s\n",
+				gb(need), gb(max(0, d.free)), running, gb(g.cfg.reserve), d.place, d.total, g.cfg.idle, g.cfg.maxWait))
 		}
-		g.sleep(min(g.cfg.poll, g.cfg.maxWait-waited))
+		nap := g.cfg.poll
+		if left := g.cfg.maxWait - waited; left > 0 {
+			nap = min(nap, left)
+		}
+		g.sleep(nap)
 	}
+}
+
+// forcedSettled: the last job started at maxWait has grown to its predicted
+// peak (so MemAvailable now shows it), ended, or had gap to do either.
+func forcedSettled(f *ticket, rss map[int]int64, now time.Time, gap time.Duration) bool {
+	return f == nil || rss[f.Pid] >= f.Need || now.Sub(time.UnixMilli(f.Since)) >= gap
 }
 
 // reserve records a job that starts without waiting, so later ones count it.
@@ -365,6 +400,10 @@ func admit(real string, args []string, verb, dir string) (rec *AdmitRecord, rele
 			return r, false
 		case forge: // the forge already admitted it: count it, never hold it
 			r.Outcome = "forge"
+			err = g.reserve(need, verb)
+		case view.cardHeld(os.Getppid()):
+			// Holding it would make everyone behind the card wait for memory too.
+			r.Outcome = "gpu"
 			err = g.reserve(need, verb)
 		default:
 			r, err = g.wait(need, verb)
@@ -621,4 +660,37 @@ func (linuxProcs) treeRSS(roots []int) map[int]int64 {
 		out[root] = total
 	}
 	return out
+}
+
+// cardHeld reports whether pid or an ancestor holds a flock on the graphics-card
+// lock: a file named gpu.lock, or $GPU_LOCK. The game repo's gpu_guard.py marks
+// its child in no way, so the lock itself is read, from /proc/<pid>/fdinfo.
+func (linuxProcs) cardHeld(pid int) bool {
+	named := os.Getenv("GPU_LOCK")
+	if real, err := filepath.EvalSymlinks(named); err == nil {
+		named = real
+	}
+	for hops := 0; hops < 32 && pid > 1; hops++ {
+		proc := "/proc/" + strconv.Itoa(pid)
+		if d, err := os.Open(proc + "/fd"); err == nil {
+			fds, _ := d.Readdirnames(-1)
+			d.Close()
+			for _, fd := range fds {
+				target, err := os.Readlink(proc + "/fd/" + fd)
+				if err != nil || (filepath.Base(target) != "gpu.lock" && target != named) {
+					continue
+				}
+				// A "lock:" line is a lock held; one merely waited for has none.
+				if info, err := readSmall(proc + "/fdinfo/" + fd); err == nil && bytes.Contains(info, []byte("FLOCK")) {
+					return true
+				}
+			}
+		}
+		f := statFields(pid)
+		if f == nil {
+			return false
+		}
+		pid, _ = strconv.Atoi(f[1])
+	}
+	return false
 }
