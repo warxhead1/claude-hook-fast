@@ -60,6 +60,9 @@ func holdFor(view linuxProcs, pid int, tool, verb string, need int64, maxWait ti
 	if insideAdmitted(view, os.Getenv(admittedEnv), pid) {
 		return AdmitRecord{Outcome: "inside"} // its parent already has a place
 	}
+	if need < smallPeak {
+		return AdmitRecord{PredictedMB: need / mib, Outcome: "small"} // no place in the line would help anybody
+	}
 	cfg := loadAdmitConfig()
 	cfg.maxWait, cfg.hard = maxWait, true
 	g := &gate{cfg: cfg, view: view, pid: pid, kind: tool, now: time.Now, sleep: time.Sleep, say: sayStderr}

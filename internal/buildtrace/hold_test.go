@@ -66,7 +66,7 @@ func TestHoldFollowsTheProcess(t *testing.T) {
 		t.Setenv(k, v)
 	}
 	hold := func(pid int) AdmitRecord {
-		return holdFor(linuxProcs{}, pid, "browser", "look.mjs", mib, 200*time.Millisecond)
+		return holdFor(linuxProcs{}, pid, "browser", "look.mjs", smallPeak, 200*time.Millisecond)
 	}
 	a, b, c, d := sleeper(t), sleeper(t), sleeper(t), sleeper(t)
 	for _, step := range []struct {
@@ -76,6 +76,9 @@ func TestHoldFollowsTheProcess(t *testing.T) {
 		if r := hold(step.pid); r.Outcome != step.want {
 			t.Fatalf("pid %d: want %s, got %+v", step.pid, step.want, r)
 		}
+	}
+	if r := holdFor(linuxProcs{}, d, "lab", "scene", 400*mib, 200*time.Millisecond); r.Outcome != "small" {
+		t.Fatalf("a small job starts at once in a full line: %+v", r)
 	}
 	for _, pid := range []int{a, b, c} {
 		p, _ := os.FindProcess(pid)
