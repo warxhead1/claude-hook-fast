@@ -35,6 +35,8 @@ func Main(argv []string) int {
 			return cmdQuery(argv[2:])
 		case "publish":
 			return cmdPublish(argv[2:])
+		case "hold":
+			return cmdHold(argv[2:])
 		case "-h", "--help", "help":
 			usage()
 			return 0
@@ -55,6 +57,7 @@ usage:
   buildtrace exec [--tool T] [--verb V] [--dir D] -- <tool> [args...]
   buildtrace query [--since 24h] [--spool DIR] [--limit N]
   buildtrace publish [--nervous BIN] [--spool DIR] [--dry-run]
+  buildtrace hold --pid P --tool T [--verb V] [--need-mb N] [--max-wait 30s]
 A copy named after a tool (go, make, npm, pytest, python3, blender) runs it as a shim.
 `)
 }
@@ -160,8 +163,11 @@ func traceRun(real string, args []string, tool, verb, dir string) (code int) {
 		}
 	}()
 
-	// Headless Blender may wait here for memory; nothing else does.
+	// Headless Blender may wait here; a build is only counted.
 	admission, release := admit(real, args, verb, dir)
+	if admission == nil {
+		release = countBuild(tool, verb)
+	}
 	var waited time.Duration
 	if admission != nil {
 		waited = time.Duration(admission.WaitS * float64(time.Second))

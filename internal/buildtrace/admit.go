@@ -1,12 +1,15 @@
 package buildtrace
 
-// Memory admission for headless Blender. Before the shim starts one, it predicts
-// the job's peak from the spool and waits until the box can hold it. It never
+// Admission for heavy jobs. Before the shim starts a headless Blender, it predicts
+// the job's peak from the spool and waits until the box has the memory and a free
+// place among the heavy jobs. Browsers and the balance lab join the same line with
+// `buildtrace hold` (hold.go). Builds are counted and never wait. The gate never
 // refuses or kills a job, and every fault here (error, panic, hang, broken state)
 // starts the tool at once.
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +31,14 @@ const (
 	smallPeak   = 1024 * mib // a job predicted under this starts at once
 	unknownPeak = 3072 * mib // a job with no history counts as this
 
+	// Heavy jobs at once. Measured over three hours on 2026-12-23: with one to five
+	// of them, jobs waited on memory 8 to 22 % of the time, with eight or more 38 %.
+	defaultJobs = 6
+	// Jobs that are not builds always get this many places, so compiles never shut
+	// them out.
+	freePlaces = 2
+	kindBuild  = "build"
+
 	historyRuns  = 10       // prediction is the largest peak of this many recent runs
 	historyFiles = 7        // days of spool searched
 	historyBytes = 16 << 20 // most spool read for one prediction
@@ -40,7 +51,7 @@ const (
 type AdmitRecord struct {
 	PredictedMB int64   `json:"predicted_mb"`
 	WaitS       float64 `json:"wait_s"`
-	Outcome     string  `json:"outcome"` // small, fits, waited, alone, timeout, forge, gpu, fault
+	Outcome     string  `json:"outcome"` // small, fits, waited, alone, timeout, late, forge, gpu, inside, held, off, fault
 	Fault       string  `json:"fault,omitempty"`
 }
 
@@ -54,6 +65,8 @@ type admitConfig struct {
 	patience time.Duration // a waiter older than this holds its memory against later ones
 	poll     time.Duration
 	lockWait time.Duration
+	jobs     int  // heavy jobs at once, builds included; 0 means no such cap
+	hard     bool // maxWait ends the wait in any case, not in turn
 }
 
 func envDuration(name string, def time.Duration) time.Duration {
@@ -70,9 +83,25 @@ func envMB(name string, def int64) int64 {
 	return def
 }
 
+// jobsLimit reads BUILDTRACE_ADMIT_JOBS, else the file `jobs` in the state
+// directory, so the number can change while sessions run.
+func jobsLimit(dir string) int {
+	if n, err := strconv.Atoi(os.Getenv("BUILDTRACE_ADMIT_JOBS")); err == nil && n >= 0 {
+		return n
+	}
+	if b, err := readSmall(filepath.Join(dir, "jobs")); err == nil {
+		if n, err := strconv.Atoi(strings.TrimSpace(string(b))); err == nil && n >= 0 {
+			return n
+		}
+	}
+	return defaultJobs
+}
+
 func loadAdmitConfig() admitConfig {
+	dir := filepath.Join(filepath.Dir(spoolDir()), "admit")
 	return admitConfig{
-		dir:      filepath.Join(filepath.Dir(spoolDir()), "admit"),
+		dir:      dir,
+		jobs:     jobsLimit(dir),
 		reserve:  envMB("BUILDTRACE_ADMIT_RESERVE_MB", 4096*mib),
 		limit:    envMB("BUILDTRACE_ADMIT_LIMIT_MB", 0),
 		maxWait:  envDuration("BUILDTRACE_ADMIT_MAX_WAIT", 15*time.Minute),
@@ -126,6 +155,7 @@ type ticket struct {
 	Start uint64 `json:"start"` // guards against a reused pid
 	Need  int64  `json:"need"`
 	Verb  string `json:"verb"`
+	Kind  string `json:"kind,omitempty"` // blender when empty
 	Since int64  `json:"since"`          // unix ms
 	Seen  int64  `json:"seen,omitempty"` // last poll, unix ms
 }
@@ -163,6 +193,7 @@ type verdict struct {
 	free         int64 // room for this job after running jobs, reserve and earlier waiters
 	place, total int
 	head         bool // no live waiter is ahead
+	full         bool // the memory is there, but every place is taken
 	rss          map[int]int64
 }
 
@@ -188,10 +219,22 @@ func decide(s *admitState, me int, avail int64, v procView, now time.Time, c adm
 	if c.limit > 0 {
 		free = min(free, c.limit-held)
 	}
+	places := len(s.Queue) // no cap
+	if c.jobs > 0 {
+		builds := 0
+		for _, t := range s.Running {
+			if t.Kind == kindBuild {
+				builds++
+			}
+		}
+		places = max(c.jobs-len(s.Running), freePlaces-(len(s.Running)-builds))
+	}
 	out := verdict{total: len(s.Queue), place: len(s.Queue), head: true, rss: rss}
 	for i, t := range s.Queue {
 		if t.Pid == me {
-			out.place, out.free, out.ok = i+1, free, t.Need <= free
+			out.place, out.free = i+1, free
+			out.ok = t.Need <= free && places > 0
+			out.full = t.Need <= free && places <= 0
 			return out
 		}
 		if now.Sub(time.UnixMilli(t.Seen)) > staleAfter {
@@ -200,6 +243,7 @@ func decide(s *admitState, me int, avail int64, v procView, now time.Time, c adm
 		out.head = false
 		if t.Need <= free || now.Sub(time.UnixMilli(t.Since)) >= c.patience {
 			free -= t.Need
+			places--
 		}
 	}
 	return out // not queued: not admitted
@@ -263,6 +307,7 @@ type gate struct {
 	cfg   admitConfig
 	view  procView
 	pid   int
+	kind  string // blender when empty
 	now   func() time.Time
 	sleep func(time.Duration)
 	say   func(string)
@@ -275,7 +320,7 @@ func (g *gate) wait(need int64, verb string) (rec AdmitRecord, err error) {
 	rec = AdmitRecord{PredictedMB: need / mib}
 	t0 := g.now()
 	said := false
-	me := ticket{Pid: g.pid, Start: g.view.start(g.pid), Need: need, Verb: verb, Since: t0.UnixMilli()}
+	me := ticket{Pid: g.pid, Start: g.view.start(g.pid), Need: need, Verb: verb, Kind: g.kind, Since: t0.UnixMilli()}
 	if me.Start == 0 {
 		return rec, errors.New("cannot read own start time")
 	}
@@ -304,6 +349,8 @@ func (g *gate) wait(need int64, verb string) (rec AdmitRecord, err error) {
 				start = "waited"
 			case d.head && running == 0 && waited >= g.cfg.idle:
 				start = "alone" // nothing of ours will free any memory
+			case g.cfg.hard && waited >= g.cfg.maxWait:
+				start = "late"
 			case d.head && waited >= g.cfg.maxWait && forcedSettled(s.Forced, d.rss, now, g.cfg.gap):
 				start = "timeout"
 			}
@@ -331,8 +378,12 @@ func (g *gate) wait(need int64, verb string) (rec AdmitRecord, err error) {
 		}
 		if !said {
 			said = true
-			g.say(fmt.Sprintf("buildtrace: blender waits for memory: needs %.1f GB, %.1f GB free (%d running, reserve %.1f GB), place %d of %d, starts after %s if nothing admitted runs, else in turn after %s\n",
-				gb(need), gb(max(0, d.free)), running, gb(g.cfg.reserve), d.place, d.total, g.cfg.idle, g.cfg.maxWait))
+			why := "for memory"
+			if d.full {
+				why = "its turn"
+			}
+			g.say(fmt.Sprintf("buildtrace: %s waits %s: needs %.1f GB, %.1f GB free (%d running, reserve %.1f GB), place %d of %d, starts after %s at the latest\n",
+				cmp.Or(g.kind, "blender"), why, gb(need), gb(max(0, d.free)), running, gb(g.cfg.reserve), d.place, d.total, g.cfg.maxWait))
 		}
 		nap := g.cfg.poll
 		if left := g.cfg.maxWait - waited; left > 0 {
@@ -350,7 +401,7 @@ func forcedSettled(f *ticket, rss map[int]int64, now time.Time, gap time.Duratio
 
 // reserve records a job that starts without waiting, so later ones count it.
 func (g *gate) reserve(need int64, verb string) error {
-	me := ticket{Pid: g.pid, Start: g.view.start(g.pid), Need: need, Verb: verb, Since: g.now().UnixMilli()}
+	me := ticket{Pid: g.pid, Start: g.view.start(g.pid), Need: need, Verb: verb, Kind: g.kind, Since: g.now().UnixMilli()}
 	return withState(g.cfg, g.view, func(s *admitState) {
 		s.drop(g.pid)
 		s.Running = append(s.Running, me)

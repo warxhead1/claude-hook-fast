@@ -111,6 +111,9 @@ func gitIdentity(dir string) *GitID {
 	for d := filepath.Clean(dir); ; d = filepath.Dir(d) {
 		dotgit := filepath.Join(d, ".git")
 		st, err := os.Lstat(dotgit)
+		if err == nil && st.IsDir() {
+			_, err = os.Lstat(filepath.Join(dotgit, "HEAD")) // an empty .git folder is no repo to git either
+		}
 		if err == nil {
 			return gitFrom(d, dotgit, st.IsDir())
 		}
