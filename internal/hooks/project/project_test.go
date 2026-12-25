@@ -23,6 +23,9 @@ func makeFakeProjects(t *testing.T) string {
 	}
 	mustGit := func(dir string) {
 		must(filepath.Join(dir, ".git"))
+		if err := os.WriteFile(filepath.Join(dir, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	mustGit(filepath.Join(root, "hearth-loom", "main"))
@@ -85,6 +88,30 @@ func TestResolve_OutsideConvention(t *testing.T) {
 	}
 	if can != filepath.Base(other) {
 		t.Errorf("got canonical=%q, want basename %q", can, filepath.Base(other))
+	}
+}
+
+// A sandbox can leave an empty .git directory in a shared folder. It must not
+// become the project of every path below it.
+func TestResolve_EmptyGitDirIsNotARepo(t *testing.T) {
+	top := t.TempDir()
+	leaf := filepath.Join(top, "a", "leaf")
+	for _, d := range []string{filepath.Join(top, ".git"), leaf} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if HasRepo(top) {
+		t.Error("HasRepo accepted an empty .git directory")
+	}
+	if can, wt := Resolve(leaf); can != "leaf" || wt != "" {
+		t.Errorf("got (%q, %q), want (leaf, \"\")", can, wt)
+	}
+	if err := os.WriteFile(filepath.Join(leaf, ".git"), []byte("gitdir: /x/.git/worktrees/leaf\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !HasRepo(leaf) {
+		t.Error("HasRepo rejected a worktree's .git file")
 	}
 }
 

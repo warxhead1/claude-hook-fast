@@ -58,6 +58,7 @@ func repoFixture(t *testing.T, name string, worktrees ...string) (main string, w
 		}
 	}
 	must(os.MkdirAll(filepath.Join(main, ".git", "worktrees"), 0o755))
+	must(os.WriteFile(filepath.Join(main, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644))
 	wts = map[string]string{}
 	for _, wt := range worktrees {
 		dir := filepath.Join(root, "wts", wt)

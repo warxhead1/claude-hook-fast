@@ -315,9 +315,25 @@ func TestRepoSplit_DirectCheckoutGitDir(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(dir, ".git"), 0o755); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(filepath.Join(dir, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	project, worktree := repoSplit(dir)
 	if project != filepath.Base(dir) || worktree != "" {
 		t.Fatalf("repoSplit(%q) = (%q, %q)", dir, project, worktree)
+	}
+}
+
+func TestRepoSplit_EmptyGitDirIsNotARepo(t *testing.T) {
+	dir := t.TempDir()
+	leaf := filepath.Join(dir, "a", "leaf")
+	for _, d := range []string{filepath.Join(dir, ".git"), leaf} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if project, worktree := repoSplit(leaf); project != "leaf" || worktree != "" {
+		t.Fatalf("repoSplit(%q) = (%q, %q), want (leaf, \"\")", leaf, project, worktree)
 	}
 }
 

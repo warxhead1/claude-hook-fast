@@ -19,6 +19,8 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+
+	"github.com/warxhead1/claude-hook-fast/internal/hooks/project"
 )
 
 const (
@@ -70,8 +72,10 @@ func resolveRepo(dir string) repoInfo {
 		}
 		visited[n] = d
 		n++
-		if fi, err := os.Lstat(filepath.Join(d, ".git")); err == nil {
-			res = readRepoInfo(d, fi)
+		if project.HasRepo(d) {
+			if fi, err := os.Stat(filepath.Join(d, ".git")); err == nil {
+				res = readRepoInfo(d, fi)
+			}
 			break
 		}
 		d = filepath.Dir(d)

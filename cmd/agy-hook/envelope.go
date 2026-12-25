@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/warxhead1/claude-hook-fast/internal/hooks/event"
+	hookproject "github.com/warxhead1/claude-hook-fast/internal/hooks/project"
 )
 
 // gitWorktreeRe extracts the primary repo path from a worktree's `.git`
@@ -47,9 +48,8 @@ func repoSplit(path string) (project, worktree string) {
 	p := walk
 	for {
 		g := filepath.Join(p, ".git")
-		info, err := os.Stat(g)
-		if err == nil {
-			if info.IsDir() {
+		if hookproject.HasRepo(p) {
+			if info, err := os.Stat(g); err == nil && info.IsDir() {
 				return pyBasename(p), ""
 			}
 			// .git is a file: a worktree pointer.

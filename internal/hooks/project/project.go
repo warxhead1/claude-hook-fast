@@ -386,13 +386,25 @@ func fromLayout(dir, root string) (canonical, worktree string) {
 	}
 }
 
+// HasRepo reports whether dir/.git marks a repository: a pointer file, or a
+// directory that holds HEAD. Sandboxes leave empty .git directories in shared
+// folders, and git does not accept one as a repository either.
+func HasRepo(dir string) bool {
+	g := filepath.Join(dir, ".git")
+	fi, err := os.Stat(g)
+	if err == nil && fi.IsDir() {
+		_, err = os.Stat(filepath.Join(g, "HEAD"))
+	}
+	return err == nil
+}
+
 // findGitAncestor walks up from start looking for a .git marker (file or
 // directory — git worktrees use a regular file pointing at the bare repo).
 // Bounded to 12 levels so a pathological cwd never spins forever.
 func findGitAncestor(start string) string {
 	cur := filepath.Clean(start)
 	for i := 0; i < 12; i++ {
-		if _, err := os.Stat(filepath.Join(cur, ".git")); err == nil {
+		if HasRepo(cur) {
 			return cur
 		}
 		parent := filepath.Dir(cur)
