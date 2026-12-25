@@ -1,6 +1,6 @@
 # claude-hook-fast
 
-Go hook binaries that every live Claude Code, Codex and hearth-loom session on this machine runs. A bad install breaks all of them at once.
+Go hook binaries that every live Claude Code and Codex session on this machine runs. A bad install breaks all of them at once.
 
 ## Commands
 
@@ -35,7 +35,7 @@ echo '<hook json>' | claude-hook-fast <subcommand>; echo $?       # try a hook b
 | Path | What |
 |---|---|
 | `tools/claude-hooks/` | `claude-hook-fast`: one `cmd_<name>.go` per subcommand, routed in `main.go` |
-| `cmd/codex-hook/`, `cmd/agy-hook/`, `cmd/hearth-loom-hook/` | hooks for the other agents |
+| `cmd/codex-hook/`, `cmd/agy-hook/` | hooks for the other agents. `cmd/hearth-loom-hook/` served hearth-loom, which is retired |
 | `cmd/buildtrace/`, `internal/buildtrace/` | build and test measurement, and the queue for heavy jobs |
 | `cmd/claude-steward/`, `internal/steward/` | token-budget daemon. `touch ~/.claude/steward/pause` stops it acting |
 | `internal/hooks/` | shared packages: bus publishing, hook log, transcript reading, shell guards |
