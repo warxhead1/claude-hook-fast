@@ -2,7 +2,8 @@
 // the line of heavy jobs (`buildtrace hold`), at most BROWSER_LINE seconds (30), because page scripts carry their own
 // short time limits. When the last browsers all waited in vain, it asks for a second only, until there is room again.
 // The place is free again when the script ends. Nothing here can stop a browser from starting.
-// Off: BROWSER_LINE=0. Installed by `make install-playwright-gate`.
+// One page of the character creator takes 1.5 to 2.4 GB (measured 2026-12-25). A script that opens several states its need
+// before it starts the browser: BROWSER_NEED_MB. Off: BROWSER_LINE=0. Installed by `make install-playwright-gate`.
 const { spawnSync } = require("node:child_process");
 const { closeSync, fstatSync, openSync, readSync } = require("node:fs");
 const { homedir } = require("node:os");
@@ -23,7 +24,7 @@ function takePlace(name) {
   asked = true;
   const most = inVain() ? Math.min(1, wait) : wait;
   try {
-    spawnSync("buildtrace", ["hold", "--pid", String(process.pid), "--tool", "browser", "--verb", `${name} ${basename(process.argv[1] || "-")}`, "--need-mb", "1200", "--max-wait", `${most}s`],
+    spawnSync("buildtrace", ["hold", "--pid", String(process.pid), "--tool", "browser", "--verb", `${name} ${basename(process.argv[1] || "-")}`, "--need-mb", process.env.BROWSER_NEED_MB || "1800", "--max-wait", `${most}s`],
       { stdio: ["ignore", "ignore", "inherit"], timeout: (Number(wait) + 15) * 1000 });
   } catch {}
 }
