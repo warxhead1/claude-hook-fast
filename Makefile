@@ -24,6 +24,9 @@ build:
 test:
 	$(GO) test ./...
 
+# Each install leaves a dated copy to go back to. The last five stay; copies with a name of their own are not touched.
+keep-five = @ls -t "$(BIN)/$(1)".bak-20[0-9][0-9]* 2>/dev/null | tail -n +6 | xargs -r -d '\n' rm -f --
+
 # Default install = the two binaries actually deployed to $(BIN):
 # claude-hook-fast (CC hooks) and codex-hook (Codex hooks). Gated on tests so a
 # broken tree never reaches every live session. hearth-loom-hook is opt-in
@@ -38,6 +41,7 @@ install-claude-hook-fast:
 	$(GO) build -o "$(BIN)/.claude-hook-fast.new" ./tools/claude-hooks
 	@[ -f "$(BIN)/claude-hook-fast" ] && cp -p "$(BIN)/claude-hook-fast" "$(BIN)/claude-hook-fast.bak-$(TS)" || true
 	mv -f "$(BIN)/.claude-hook-fast.new" "$(BIN)/claude-hook-fast"
+	$(call keep-five,claude-hook-fast)
 	@echo "  claude-hook-fast -> $(BIN)/claude-hook-fast"
 
 install-codex-hook:
@@ -45,6 +49,7 @@ install-codex-hook:
 	$(GO) build -o "$(BIN)/.codex-hook.new" ./cmd/codex-hook
 	@[ -f "$(BIN)/codex-hook" ] && cp -p "$(BIN)/codex-hook" "$(BIN)/codex-hook.bak-$(TS)" || true
 	mv -f "$(BIN)/.codex-hook.new" "$(BIN)/codex-hook"
+	$(call keep-five,codex-hook)
 	@echo "  codex-hook -> $(BIN)/codex-hook"
 
 install-codex-host-policy: test install-codex-hook
@@ -60,6 +65,7 @@ install-hearth-loom-hook:
 	$(GO) build -o "$(BIN)/.hearth-loom-hook.new" ./cmd/hearth-loom-hook
 	@[ -f "$(BIN)/hearth-loom-hook" ] && cp -p "$(BIN)/hearth-loom-hook" "$(BIN)/hearth-loom-hook.bak-$(TS)" || true
 	mv -f "$(BIN)/.hearth-loom-hook.new" "$(BIN)/hearth-loom-hook"
+	$(call keep-five,hearth-loom-hook)
 	@echo "  hearth-loom-hook -> $(BIN)/hearth-loom-hook"
 
 # Installs to agy-hook-go (NOT agy-hook — the live binary at
@@ -70,6 +76,7 @@ install-agy-hook:
 	$(GO) build -o "$(BIN)/.agy-hook-go.new" ./cmd/agy-hook
 	@[ -f "$(BIN)/agy-hook-go" ] && cp -p "$(BIN)/agy-hook-go" "$(BIN)/agy-hook-go.bak-$(TS)" || true
 	mv -f "$(BIN)/.agy-hook-go.new" "$(BIN)/agy-hook-go"
+	$(call keep-five,agy-hook-go)
 	@echo "  agy-hook-go -> $(BIN)/agy-hook-go"
 
 # buildtrace: one static binary, installed once as `buildtrace` and once per shim
@@ -116,6 +123,7 @@ install-steward: test
 	$(GO) build -trimpath -ldflags='-s -w' -o "$(BIN)/.claude-steward.new" ./cmd/claude-steward
 	@[ -f "$(BIN)/claude-steward" ] && cp -p "$(BIN)/claude-steward" "$(BIN)/claude-steward.bak-$(TS)" || true
 	mv -f "$(BIN)/.claude-steward.new" "$(BIN)/claude-steward"
+	$(call keep-five,claude-steward)
 	@echo "  claude-steward -> $(BIN)/claude-steward"
 
 # Housekeeping: prune install backups older than 14 days.
