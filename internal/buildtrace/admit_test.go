@@ -108,6 +108,53 @@ func TestGateWaitsForReservedMemory(t *testing.T) {
 	}
 }
 
+// A page script that closed its browser keeps its process for hours. It books
+// neither memory nor a place then, and it counts again once it has grown.
+func TestIdleHolderCountsForNothing(t *testing.T) {
+	now := time.Unix(10_000, 0)
+	holder := func(age time.Duration) ticket {
+		return ticket{Pid: 200, Start: 200, Need: 4 * gib, Kind: "browser", Since: now.Add(-age).UnixMilli()}
+	}
+	c := admitConfig{jobs: 1, reserve: 4 * gib, patience: 2 * time.Minute}
+	for _, tc := range []struct {
+		name string
+		age  time.Duration
+		rss  int64
+		ok   bool
+	}{
+		{"just started", time.Minute, 50 * mib, false},
+		{"idle for an hour", time.Hour, 50 * mib, true},
+		{"old and still at work", time.Hour, gib, false},
+	} {
+		s := &admitState{Running: []ticket{holder(tc.age), {Pid: 300, Start: 300, Need: gib, Kind: "browser", Since: now.UnixMilli()}},
+			Queue: []ticket{{Pid: 100, Start: 100, Need: 3 * gib, Since: now.UnixMilli(), Seen: now.UnixMilli()}}}
+		f := &fakeProcs{rss: map[int]int64{100: 0, 200: tc.rss, 300: gib}}
+		if d := decide(s, 100, 8*gib, f, now, c); d.ok != tc.ok {
+			t.Errorf("%s: %+v", tc.name, d)
+		}
+	}
+}
+
+// With every place taken but memory to spare, the first in line waits for patience
+// and no longer. Without the memory it goes on waiting.
+func TestFullLineLetsTheFirstPass(t *testing.T) {
+	for _, tc := range []struct {
+		avail   int64
+		outcome string
+		waited  float64
+	}{{20 * gib, "full", 120}, {6 * gib, "timeout", 900}} {
+		f := &fakeProcs{avail: tc.avail, rss: map[int]int64{100: 0, 200: gib, 201: gib, 202: gib}}
+		g, _ := testGate(t, f, 100)
+		g.cfg.jobs = 2
+		for pid := 200; pid <= 202; pid++ {
+			hold(t, g, pid, gib)
+		}
+		if r, err := g.wait(3*gib, "python:a.py"); err != nil || r.Outcome != tc.outcome || r.WaitS != tc.waited {
+			t.Errorf("%d GiB free: %+v %v", tc.avail/gib, r, err)
+		}
+	}
+}
+
 func TestGateTimeoutStartsAnyway(t *testing.T) {
 	g, said := testGate(t, &fakeProcs{avail: 1 * gib, rss: map[int]int64{100: 0, 200: 0}}, 100)
 	hold(t, g, 200, gib)

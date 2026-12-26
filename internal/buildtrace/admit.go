@@ -38,6 +38,11 @@ const (
 	// them out.
 	freePlaces = 2
 	kindBuild  = "build"
+	// A page script can stay up for hours after it closed its browser. From this age
+	// on, a holder with under an eighth of what it booked counts for nothing, until
+	// it grows again.
+	settled   = 5 * time.Minute
+	idleShare = 8
 
 	historyRuns  = 10       // prediction is the largest peak of this many recent runs
 	historyFiles = 7        // days of spool searched
@@ -51,7 +56,7 @@ const (
 type AdmitRecord struct {
 	PredictedMB int64   `json:"predicted_mb"`
 	WaitS       float64 `json:"wait_s"`
-	Outcome     string  `json:"outcome"` // small, fits, waited, alone, timeout, late, forge, gpu, inside, held, off, fault
+	Outcome     string  `json:"outcome"` // small, fits, waited, alone, timeout, full, late, forge, gpu, inside, held, off, fault
 	Fault       string  `json:"fault,omitempty"`
 }
 
@@ -163,7 +168,7 @@ type ticket struct {
 type admitState struct {
 	Running []ticket `json:"running"`
 	Queue   []ticket `json:"queue"` // arrival order
-	// Forced is the last job started at maxWait, with Since as its start.
+	// Forced is the last job started without a place or at maxWait, with Since as its start.
 	Forced *ticket `json:"forced,omitempty"`
 }
 
@@ -209,8 +214,14 @@ func decide(s *admitState, me int, avail int64, v procView, now time.Time, c adm
 	if len(roots) > 0 {
 		rss = v.treeRSS(roots)
 	}
-	var pending, held int64
+	running := make([]ticket, 0, len(s.Running))
 	for _, t := range s.Running {
+		if t.Kind == kindBuild || rss[t.Pid] >= t.Need/idleShare || now.Sub(time.UnixMilli(t.Since)) < settled {
+			running = append(running, t)
+		}
+	}
+	var pending, held int64
+	for _, t := range running {
 		// A job that has not reached its peak yet still owns the difference.
 		pending += max(0, t.Need-rss[t.Pid])
 		held += max(t.Need, rss[t.Pid])
@@ -222,12 +233,12 @@ func decide(s *admitState, me int, avail int64, v procView, now time.Time, c adm
 	places := len(s.Queue) // no cap
 	if c.jobs > 0 {
 		builds := 0
-		for _, t := range s.Running {
+		for _, t := range running {
 			if t.Kind == kindBuild {
 				builds++
 			}
 		}
-		places = max(c.jobs-len(s.Running), freePlaces-(len(s.Running)-builds))
+		places = max(c.jobs-len(running), freePlaces-(len(running)-builds))
 	}
 	out := verdict{total: len(s.Queue), place: len(s.Queue), head: true, rss: rss}
 	for i, t := range s.Queue {
@@ -353,12 +364,16 @@ func (g *gate) wait(need int64, verb string) (rec AdmitRecord, err error) {
 				start = "late"
 			case d.head && waited >= g.cfg.maxWait && forcedSettled(s.Forced, d.rss, now, g.cfg.gap):
 				start = "timeout"
+			case d.head && d.full && waited >= g.cfg.patience && forcedSettled(s.Forced, d.rss, now, g.cfg.gap):
+				// Page scripts take a place after 30 s in any case, so on a busy day
+				// none ever comes free. The memory is there: start, one at a time.
+				start = "full"
 			}
 			if start != "" {
 				s.drop(g.pid)
 				s.Running = append(s.Running, me)
 			}
-			if start == "timeout" {
+			if start == "timeout" || start == "full" {
 				forced := me
 				forced.Since = now.UnixMilli()
 				s.Forced = &forced
