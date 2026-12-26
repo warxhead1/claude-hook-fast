@@ -197,7 +197,7 @@ func TestBriefLint_SharedPreamble(t *testing.T) {
 func TestBriefLint_OutputIsNonBlockingAdditionalContext(t *testing.T) {
 	fs := briefLint("Workflow", blV0FixWave, "", true)
 	var got map[string]map[string]any
-	if err := json.Unmarshal(blOutput(fs), &got); err != nil {
+	if err := json.Unmarshal(blOutput(blRender(fs)), &got); err != nil {
 		t.Fatalf("output is not JSON: %v", err)
 	}
 	hso := got["hookSpecificOutput"]
@@ -256,6 +256,40 @@ func TestBriefLint_OpenPRAndCIWait(t *testing.T) {
 	for _, brief := range quiet {
 		if fs := briefLint("Agent", brief, "sonnet-worker", false); blHas(fs, "open_pr") || blHas(fs, "ci_wait") {
 			t.Errorf("%q: want no open_pr/ci_wait, got %q", brief, blIDs(fs))
+		}
+	}
+}
+
+// Lines that sessions wrote into lane briefs and notes as if Eric had said them.
+func TestBriefLint_OwnLimit(t *testing.T) {
+	for _, s := range []string{
+		"- She stays clothed in every picture.",
+		"She stays dressed in every picture and every intermediate board. She is an adult.",
+		"The hero stays clothed at every moment: the linen shirt is the least the page can show.",
+		"Her chest stays covered in every frame.",
+		"Smooth form, no nipple relief.",
+		"Do not render the figure nude.",
+		"Warning: this exposes bare skin.",
+	} {
+		if fs := briefLint("Agent", s, "", false); !blHas(fs, "own_limit") {
+			t.Errorf("want own_limit for %q, got %q", s, blIDs(fs))
+		}
+	}
+}
+
+func TestBriefLint_OwnLimitLeavesOtherRulesAlone(t *testing.T) {
+	for _, s := range []string{
+		"Eric: she stays clothed in this trailer.",
+		"The child stays clothed in every picture.",
+		"Never render a minor nude.",
+		"Never show the private photo of his bare chest.",
+		"Never write that she stays clothed.",
+		"Live bodies stay opaque so shadow passes skip the fragment stage.",
+		"The sideburn meets the beard with no bare gap.",
+		"Keep the low push modest on headphones.",
+	} {
+		if fs := briefLint("Agent", s, "", false); blHas(fs, "own_limit") {
+			t.Errorf("own_limit must not fire on %q", s)
 		}
 	}
 }
