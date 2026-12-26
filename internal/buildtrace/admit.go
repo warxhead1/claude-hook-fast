@@ -4,8 +4,8 @@ package buildtrace
 // the job's peak from the spool and waits until the box has the memory and a free
 // place among the heavy jobs. Browsers and the balance lab join the same line with
 // `buildtrace hold` (hold.go). Builds are counted and never wait. The gate never
-// refuses or kills a job, and every fault here (error, panic, hang, broken state)
-// starts the tool at once.
+// refuses a job, and every fault here (error, panic, hang, broken state) starts the
+// tool at once. What a job may grow to is the cap's business (cap.go).
 
 import (
 	"bytes"
@@ -443,6 +443,9 @@ func admit(real string, args []string, verb, dir string) (rec *AdmitRecord, rele
 		if !known {
 			need = unknownPeak
 		}
+		if most := capLimit(); most > 0 {
+			need = min(need, most) // the cap stops it there, whatever an older run took
+		}
 		r := AdmitRecord{PredictedMB: need / mib}
 		var err error
 		switch {
@@ -674,40 +677,17 @@ func (linuxProcs) start(pid int) uint64 {
 	return n
 }
 
-// treeRSS walks only the roots' own trees, through each thread's children list:
-// statting every process on a busy box took tens of ms under the state lock.
+// treeRSS walks only the roots' own trees: statting every process on a busy box
+// took tens of ms under the state lock.
 func (linuxProcs) treeRSS(roots []int) map[int]int64 {
 	page := int64(os.Getpagesize())
 	out := make(map[int]int64, len(roots))
 	for _, root := range roots {
 		var total int64
-		seen := map[int]bool{}
-		for todo := []int{root}; len(todo) > 0; {
-			p := todo[len(todo)-1]
-			todo = todo[:len(todo)-1]
-			f := statFields(p)
-			if seen[p] || f == nil {
-				continue
-			}
-			seen[p] = true
-			pages, _ := strconv.ParseInt(f[21], 10, 64)
+		walkTree(root, func(_ int, stat []string) {
+			pages, _ := strconv.ParseInt(stat[21], 10, 64)
 			total += pages * page
-			task := "/proc/" + strconv.Itoa(p) + "/task/"
-			d, err := os.Open(task)
-			if err != nil {
-				continue // it exited
-			}
-			tids, _ := d.Readdirnames(-1)
-			d.Close()
-			for _, tid := range tids {
-				b, _ := readSmall(task + tid + "/children")
-				for _, c := range strings.Fields(string(b)) {
-					if pid, err := strconv.Atoi(c); err == nil {
-						todo = append(todo, pid)
-					}
-				}
-			}
-		}
+		})
 		out[root] = total
 	}
 	return out

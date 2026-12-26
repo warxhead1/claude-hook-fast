@@ -266,7 +266,7 @@ func TestShimFindsRealToolAndClassifies(t *testing.T) {
 		}
 		return string(out)
 	}
-	if got := run("test", "./..."); got != "real-go test ./...\n" {
+	if got := run("test", "./..."); got != "real-go test -json ./...\n" {
 		t.Fatalf("got %q", got)
 	}
 	if got := run("env", "GOPATH"); got != "real-go env GOPATH\n" {

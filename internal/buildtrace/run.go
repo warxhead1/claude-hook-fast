@@ -37,6 +37,8 @@ func Main(argv []string) int {
 			return cmdPublish(argv[2:])
 		case "hold":
 			return cmdHold(argv[2:])
+		case "testbin":
+			return cmdTestBin(argv[2:])
 		case "-h", "--help", "help":
 			usage()
 			return 0
@@ -57,6 +59,7 @@ usage:
   buildtrace exec [--tool T] [--verb V] [--dir D] -- <tool> [args...]
   buildtrace query [--since 24h] [--spool DIR] [--limit N]
   buildtrace publish [--nervous BIN] [--spool DIR] [--dry-run]
+  buildtrace testbin <program> [args...]   cargo's target runner: records each test's time (tests.go)
   buildtrace hold --pid P --tool T [--verb V] [--need-mb N] [--max-wait 30s]
 A copy named after a tool (go, make, npm, pytest, python3, blender) runs it as a shim.
 `)
@@ -198,6 +201,11 @@ func traceRun(real string, args []string, tool, verb, dir string) (code int) {
 
 	rec := &Record{V: 1, ID: newID(t0.Add(waited)), Tool: tool, Verb: verb, Argv: redactArgs(args), Pid: os.Getpid(), Admit: admission}
 	rec.Parent = os.Getenv("BUILDTRACE_RUN")
+	run, stdout := args, uintptr(1)
+	tap := instrument(tool, verb, dir, args)
+	if tap != nil {
+		run, stdout = goJSONArgs(args), tap.w.Fd()
+	}
 	env := withRun(os.Environ(), rec.ID)
 
 	var sigs []os.Signal
@@ -211,8 +219,8 @@ func traceRun(real string, args []string, tool, verb, dir string) (code int) {
 	// when a locked goroutine exits, which never happens here, so no
 	// LockOSThread: a locked main goroutine costs an M handoff on every block.
 	testHook("start")
-	pid, err := syscall.ForkExec(real, append([]string{real}, args...), &syscall.ProcAttr{
-		Env: env, Files: []uintptr{0, 1, 2}, Sys: &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}})
+	pid, err := syscall.ForkExec(real, append([]string{real}, run...), &syscall.ProcAttr{
+		Env: env, Files: []uintptr{0, stdout, 2}, Sys: &syscall.SysProcAttr{Pdeathsig: syscall.SIGKILL}})
 	if err != nil {
 		spool.Close()
 		if errors.Is(err, syscall.ENOENT) {
@@ -224,6 +232,13 @@ func traceRun(real string, args []string, tool, verb, dir string) (code int) {
 	}
 	started = true
 	start := time.Now()
+	if tap != nil {
+		tap.start()
+	}
+	uncap := func() int64 { return 0 }
+	if headlessBlender(real, args) {
+		uncap = capWatch(pid, capLimit(), sayStderr)
+	}
 	rec.PreUs = max(0, start.Sub(t0)-waited).Microseconds() // the gate's own wait is in admit.wait_s
 	id := safeIdentity(dir, tool, verb)
 
@@ -256,7 +271,11 @@ func traceRun(real string, args []string, tool, verb, dir string) (code int) {
 	}
 	end := time.Now()
 	signal.Stop(signals)
+	rec.CapHitMB = uncap() / mib
 	release()
+	if tap != nil {
+		tap.finish(rec.ID)
+	}
 
 	code, sig := exitOf(ws)
 	finish(spool, rec, &ru, start, end, code, sig, id)

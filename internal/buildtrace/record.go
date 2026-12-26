@@ -37,7 +37,8 @@ type Record struct {
 	Cache    *Cache   `json:"cache,omitempty"`
 	Partial  bool     `json:"partial,omitempty"`
 
-	Admit *AdmitRecord `json:"admit,omitempty"` // headless Blender only
+	Admit    *AdmitRecord `json:"admit,omitempty"`      // headless Blender only
+	CapHitMB int64        `json:"cap_hit_mb,omitempty"` // the size at which the cap stopped it
 }
 
 // Cache holds the cache facts that are cheap to get.
