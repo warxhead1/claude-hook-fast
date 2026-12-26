@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -63,6 +64,8 @@ var (
 	blNegRE     = regexp.MustCompile(`(?i)\b(?:don'?t|do not|never|no|not|avoid|instead of|without|stop|refus\w*|blocked|denied)\b`)
 	blListRE    = regexp.MustCompile(`^\s*(?:[-*•]|\d+[.)])\s`)
 	blBuilderRE = regexp.MustCompile(`=>|\bfunction\b\s*[\w$]*\s*\(\s*[\w$]`)
+	// The whole suite, asked of a lane: by command, or in words.
+	blWholeRE = regexp.MustCompile(`(?i)\bscripts/gate\.sh\b|\bmake\s+test\b(?:[^-\w]|$)|\bcargo\s+(?:nextest\s+run|test)\s+--(?:workspace|all)\b|\bgo\s+test\s+(?:-\S+\s+)*\./\.\.\.|\bnode\s+--test\s+(?:tests?/?)?(?:\*|["'` + "`" + `.;,)]|$)|\b(?:run|pass(?:es)?|repeat)\s+(?:the\s+|all\s+(?:of\s+)?)?(?:the\s+)?(?:whole|full|entire|complete)\s+(?:\w+\s+)?(?:tests?|suite|set|gate)\b|\brun\s+all\s+(?:the\s+|\w+\s+)?tests\b|\b(?:all|the|every|creator)\s+(?:\w+\s+)?tests?\s+pass(?:es)?\b`)
 	// Eric ruling 2026-12-19 (memory-global/no-prs.md): lanes land on the trunk
 	// after the local gate and never wait on CI the gate receipt covers.
 	blOpenPRRE = regexp.MustCompile(`(?i)\bgh\s+pr\s+create\b|\b(?:open|opens|opening|create|raise|file|submit)\s+(?:a|an|the|your|one)\s+(?:new\s+)?(?:draft\s+)?(?:PR|pull\s+request)\b`)
@@ -74,6 +77,8 @@ var (
 	// a rule of its own and never a finding.
 	blSourcedRE = regexp.MustCompile(`(?i)\bEric\b|\bD-R\d+|\bchild|\bkids?\b|\bminors?\b|\bteen|\bunder\s*-?\s*(?:18|age)|\bphotos?\b|\breal\s+(?:person|people)\b`)
 )
+
+const blWholeFix = "one lane does not need every test. With several lanes, let each run `test-lens pick` and only the commands it names, plus its one proving test. When they are ready, the lead runs `test-lens together LANE...` once: it joins them, runs the whole suite once and names the lane behind each red test (skill test-lens). A lane that lands alone is right to run the gate."
 
 const blOwnLimitFix = "did Eric say this? If he did, name the ruling. If it is your own limit, take the line out: tell Eric once, for yourself only, and let the other agent decide for itself (memory-global/own-limits.md)."
 
@@ -119,6 +124,9 @@ func briefLint(tool, text, agentType string, isolated bool) []briefFinding {
 		add(briefFinding{"ci_wait", s,
 			"CI runs the same gate on this same box, and it skips jobs a gate-receipt covers. Tell the lane to land once its local gate is green, and never to wait on or poll CI."})
 	}
+	if s, ok := blWhole(text); ok {
+		add(briefFinding{"whole_suite", s, blWholeFix})
+	}
 	if s, ok := blOwnLimit(text); ok {
 		add(briefFinding{"own_limit", s, blOwnLimitFix})
 	}
@@ -150,6 +158,14 @@ func briefLint(tool, text, agentType string, isolated bool) []briefFinding {
 		out = out[:blMaxFindings]
 	}
 	return out
+}
+
+// blWhole finds the whole suite asked of a lane. A brief that names test-lens has the split already.
+func blWhole(text string) (string, bool) {
+	if strings.Contains(text, "test-lens") {
+		return "", false
+	}
+	return blFirstLive(text, blWholeRE)
 }
 
 // blOwnLimit finds a limit on clothing or anatomy that names no source.
@@ -358,12 +374,23 @@ func blLintProse(ti map[string]any) {
 	if len(text) > blMaxText {
 		text = text[:blMaxText]
 	}
-	s, ok := blOwnLimit(text)
-	if !ok {
+	var found []briefFinding
+	if s, ok := blOwnLimit(text); ok {
+		found = append(found, briefFinding{"own_limit", s, blOwnLimitFix})
+	}
+	if s, ok := blWhole(text); ok && strings.Contains(strings.ToLower(filepath.Base(path)), "brief") {
+		found = append(found, briefFinding{"whole_suite", s, blWholeFix})
+	}
+	if len(found) == 0 {
 		return
 	}
-	hooklog.Writef("brief-lint: prose file=%s findings=own_limit", path)
-	fmt.Fprintln(os.Stdout, string(blOutput(fmt.Sprintf("brief-lint: this file gives a limit to other agents. The write goes ahead unchanged.\n- own_limit `%s`: %s", s, blOwnLimitFix))))
+	var b strings.Builder
+	b.WriteString("brief-lint: other agents will work from this file. The write goes ahead unchanged.")
+	for _, f := range found {
+		hooklog.Writef("brief-lint: prose file=%s findings=%s", path, f.ID)
+		fmt.Fprintf(&b, "\n- %s `%s`: %s", f.ID, f.Snippet, f.Fix)
+	}
+	fmt.Fprintln(os.Stdout, string(blOutput(b.String())))
 }
 
 // blReadScript returns a Workflow's script text, from `script` or, when the

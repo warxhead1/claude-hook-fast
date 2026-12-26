@@ -229,6 +229,37 @@ func TestBriefLint_NegatedListLeadIn(t *testing.T) {
 	}
 }
 
+func TestBriefLint_WholeSuite(t *testing.T) {
+	fire := []string{
+		"Creator tests pass. The phone budget holds.",
+		"Run the whole creator set in two halves.",
+		"Before you report, run the full suite.",
+		"Then `bash scripts/gate.sh` and push.",
+		"Check: go test ./...",
+		"Verify with cargo test --workspace.",
+		"Run `node --test tests/*.mjs` at the end.",
+		"Make sure all the tests pass.",
+	}
+	for _, brief := range fire {
+		if fs := briefLint("Agent", brief, "sonnet-worker", false); !blHas(fs, "whole_suite") {
+			t.Errorf("%q: want whole_suite, got %q", brief, blIDs(fs))
+		}
+	}
+	quiet := []string{
+		"One proving test: `node --test tests/create-bend.test.mjs`. No full suite.",
+		"Do not run the whole suite: the lead runs it once for all lanes.",
+		"Run `test-lens pick`; the lead's scripts/gate.sh covers the rest.",
+		"The full set ran once at a7f778be6: 185 green and 8 red.",
+		"Run `go test ./internal/buildtrace -run TestCap`.",
+		"make test-host-load",
+	}
+	for _, brief := range quiet {
+		if fs := briefLint("Agent", brief, "sonnet-worker", false); blHas(fs, "whole_suite") {
+			t.Errorf("%q: want no whole_suite, got %q", brief, blIDs(fs))
+		}
+	}
+}
+
 func TestBriefLint_OpenPRAndCIWait(t *testing.T) {
 	fire := map[string]string{
 		"Commit, push, and open a PR against main.":             "open_pr",
