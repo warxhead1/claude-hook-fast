@@ -139,6 +139,21 @@ func execDirect(real string, args []string) {
 	os.Exit(126)
 }
 
+// lendScripts gives a headless Blender the start-up scripts of this machine, from the folder or link `blender-scripts`
+// beside the spool. They load even with --factory-startup. COALBEARER keeps one there that draws pictures on the big card
+// when it has room. Without the folder nothing changes.
+func lendScripts(real string, args []string) {
+	const name = "BLENDER_SYSTEM_SCRIPTS"
+	dir, err := filepath.EvalSymlinks(filepath.Join(filepath.Dir(spoolDir()), "blender-scripts"))
+	if err != nil || !headlessBlender(real, args) {
+		return
+	}
+	if had := os.Getenv(name); had != "" {
+		dir = had + string(os.PathListSeparator) + dir
+	}
+	os.Setenv(name, dir)
+}
+
 // testHook lets tests break the traced path at a named point.
 var testHook = func(point string) {}
 
@@ -162,6 +177,8 @@ func traceRun(real string, args []string, tool, verb, dir string) (code int) {
 			execDirect(real, args)
 		}
 	}()
+
+	lendScripts(real, args)
 
 	// Headless Blender may wait here; a build is only counted.
 	admission, release := admit(real, args, verb, dir)

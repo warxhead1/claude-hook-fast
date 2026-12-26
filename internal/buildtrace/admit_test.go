@@ -403,3 +403,32 @@ func TestAdmissionSummary(t *testing.T) {
 		t.Fatalf("got %+v", got)
 	}
 }
+
+func TestLendScripts(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("BUILDTRACE_SPOOL", filepath.Join(root, "spool"))
+	const name = "BLENDER_SYSTEM_SCRIPTS"
+	headless := []string{"-b", "--factory-startup", "-P", "x.py"}
+	try := func(had string, args []string) string {
+		t.Setenv(name, had)
+		lendScripts("/usr/bin/blender", args)
+		return os.Getenv(name)
+	}
+	if got := try("", headless); got != "" {
+		t.Fatalf("no folder, but %s=%q", name, got)
+	}
+	dir := filepath.Join(root, "blender-scripts")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir, _ = filepath.EvalSymlinks(dir)
+	if got := try("", headless); got != dir {
+		t.Fatalf("headless Blender got %q, want %q", got, dir)
+	}
+	if got := try("/mine", headless); got != "/mine:"+dir {
+		t.Fatalf("a caller's own folder was lost: %q", got)
+	}
+	if got := try("", []string{"scene.blend"}); got != "" {
+		t.Fatalf("a Blender with a window got %q", got)
+	}
+}
