@@ -1,37 +1,65 @@
-// Every page script on this box starts its browser through one shared Playwright. This makes each start take a place in
-// the line of heavy jobs (`buildtrace hold`), at most BROWSER_LINE seconds (30), because page scripts carry their own
-// short time limits. When the last browsers all waited in vain, it asks for a second only, until there is room again.
-// The place is free again when the script ends. Nothing here can stop a browser from starting.
-// One page of the character creator takes 1.5 to 2.4 GB (measured 2026-12-25). A script that opens several states its need
-// before it starts the browser: BROWSER_NEED_MB. Off: BROWSER_LINE=0. Installed by `make install-playwright-gate`.
-const { spawnSync } = require("node:child_process");
-const { closeSync, fstatSync, openSync, readSync } = require("node:fs");
-const { homedir } = require("node:os");
-const { basename, join } = require("node:path");
-let asked = false;
-// Did each of the last three browsers of these ten minutes start without a place?
-function inVain() {
-  try {
-    const f = openSync(join(homedir(), "data2/buildtrace/admit", "holds.jsonl"), "r"), size = fstatSync(f).size, b = Buffer.alloc(Math.min(size, 6000));
-    readSync(f, b, 0, b.length, size - b.length); closeSync(f);
-    const last = b.toString().split("\n").slice(1, -1).map(l => JSON.parse(l)).filter(h => h.tool === "browser" && h.outcome !== "gpu" && Date.now() - Date.parse(h.ts) < 600000).slice(-3);
-    return last.length === 3 && last.every(h => h.outcome === "late");
-  } catch { return false; }
+// Every page script on this box starts its browser through one shared Playwright. This makes the first browser of a script
+// take a place in the line of heavy jobs (`buildtrace hold`), and gives the place back when the last one closes.
+// The wait is real, up to BROWSER_LINE seconds (600). It used to end after 30 s, and after 1 s once three scripts had waited
+// in vain, so a full line stayed overfull and every page got slower. A script does not fail over its wait:
+// - Its own long timers ("exit after 90 s") start again when the wait ends, so the wait does not count.
+// - `buildtrace hold` sees the `timeout` command around it and lets it go while there is time left to finish.
+// The line knows from the last runs of a script how much memory it takes. A script that will take more this time says so in
+// BROWSER_NEED_MB. Off: BROWSER_LINE=0. Nothing here can stop a browser from starting.
+// Installed by `make install-playwright-gate`, tested by `make test-playwright-gate`.
+const { spawn } = require("node:child_process");
+const { basename, resolve } = require("node:path");
+
+const long = new Set(), after = globalThis.setTimeout;
+globalThis.setTimeout = Object.defineProperties(function setTimeout(fn, ms, ...args) {
+  if (!(ms >= 1000) || typeof fn !== "function") return after(fn, ms, ...args);
+  const t = after((...a) => { long.delete(t); fn(...a); }, ms, ...args);
+  for (const old of long) if (old._destroyed) long.delete(old);
+  long.add(t);
+  return t;
+}, { [Symbol.for("nodejs.util.promisify.custom")]: Object.getOwnPropertyDescriptor(after, Symbol.for("nodejs.util.promisify.custom")) });
+
+const script = process.argv[1] ? resolve(process.argv[1]) : "";
+const line = () => Number(process.env.BROWSER_LINE ?? 600);
+function buildtrace(args, seconds) {
+  return new Promise(done => {
+    const p = spawn("buildtrace", ["hold", "--pid", String(process.pid), "--tool", "browser", ...(script ? ["--script", script] : []), ...args],
+      { stdio: ["ignore", "ignore", "inherit"], timeout: seconds * 1000 });
+    p.on("error", done).on("exit", done);
+  });
 }
+
+let open = 0, since = 0, place = null, ended = Promise.resolve();
 function takePlace(name) {
-  const wait = process.env.BROWSER_LINE ?? "30";
-  if (asked || !(Number(wait) > 0)) return;
-  asked = true;
-  const most = inVain() ? Math.min(1, wait) : wait;
-  try {
-    spawnSync("buildtrace", ["hold", "--pid", String(process.pid), "--tool", "browser", "--verb", `${name} ${basename(process.argv[1] || "-")}`, "--need-mb", process.env.BROWSER_NEED_MB || "1800", "--max-wait", `${most}s`],
-      { stdio: ["ignore", "ignore", "inherit"], timeout: (Number(wait) + 15) * 1000 });
-  } catch {}
+  open++;
+  if (place || !(line() > 0)) return place;
+  const hold = setInterval(() => { for (const t of long) t._destroyed ? long.delete(t) : t.refresh(); }, 400);
+  const need = process.env.BROWSER_NEED_MB;
+  return place = ended.then(() => buildtrace(["--verb", `${name} ${basename(script || "-")}`, "--max-wait", `${line()}s`, ...(need ? ["--need-mb", need] : [])], line() + 60))
+    .then(() => { clearInterval(hold); since = Date.now(); });
 }
+async function givePlace(name) {
+  if (--open || !place) return;
+  place = null;
+  await (ended = buildtrace(["--verb", `${name} ${basename(script || "-")}`, "--end", "--ran", String((Date.now() - since) / 1000)], 10));
+}
+
 module.exports = playwright => {
   for (const name of ["chromium", "firefox", "webkit"]) for (const start of ["launch", "launchServer", "launchPersistentContext"]) {
     const type = playwright[name], was = type?.[start];
-    if (typeof was === "function") type[start] = function (...a) { takePlace(name); return was.apply(this, a); };
+    if (typeof was !== "function") continue;
+    type[start] = async function (...a) {
+      await takePlace(name);
+      let b;
+      try { b = await was.apply(this, a); } catch (e) { open--; throw e; }
+      const close = b.close;
+      let closing = false;
+      b.close = async function (...c) {
+        if (!closing) { closing = true; await givePlace(name); }
+        return close.apply(this, c);
+      };
+      return b;
+    };
   }
   return playwright;
 };

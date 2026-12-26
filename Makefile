@@ -16,7 +16,7 @@ TS  := $(shell date +%Y%m%d-%H%M%S)
 .PHONY: build test install install-claude-hook-fast install-codex-hook \
         install-codex-host-policy check-codex-host-policy \
         install-hearth-loom-hook install-agy-hook install-steward clean-baks \
-        install-buildtrace uninstall-buildtrace install-playwright-gate
+        install-buildtrace uninstall-buildtrace install-playwright-gate test-playwright-gate
 
 build:
 	$(GO) build ./...
@@ -103,7 +103,10 @@ uninstall-buildtrace:
 # the package drops the last line of its index.js, so run this again after one.
 PLAYWRIGHT ?= $(HOME)/data2/forge-out/arpg-survivors/_tools/playwright/node_modules/playwright-core
 
-install-playwright-gate:
+test-playwright-gate:
+	node --test tools/playwright-gate/gate.test.mjs
+
+install-playwright-gate: test-playwright-gate
 	cp tools/playwright-gate/gate.cjs "$(PLAYWRIGHT)/gate.cjs"
 	@grep -q gate.cjs "$(PLAYWRIGHT)/index.js" || printf '%s\n' 'try { module.exports = require("./gate.cjs")(module.exports); } catch {}' >> "$(PLAYWRIGHT)/index.js"
 	@tail -n 1 "$(PLAYWRIGHT)/index.js"

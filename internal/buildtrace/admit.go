@@ -43,6 +43,9 @@ const (
 	// it grows again.
 	settled   = 5 * time.Minute
 	idleShare = 8
+	// A page script that closed its last browser keeps its place this long, so one
+	// that goes on with the next browser does not stand in line again.
+	reopens = 5 * time.Second
 
 	historyRuns  = 10       // prediction is the largest peak of this many recent runs
 	historyFiles = 7        // days of spool searched
@@ -163,6 +166,13 @@ type ticket struct {
 	Kind  string `json:"kind,omitempty"` // blender when empty
 	Since int64  `json:"since"`          // unix ms
 	Seen  int64  `json:"seen,omitempty"` // last poll, unix ms
+	// Closed is when a page script closed its last browser, in unix ms.
+	Closed int64 `json:"closed,omitempty"`
+}
+
+// left: its last browser closed a while ago, so the script holds nothing.
+func (t ticket) left(now time.Time) bool {
+	return t.Closed != 0 && now.Sub(time.UnixMilli(t.Closed)) > reopens
 }
 
 type admitState struct {
@@ -216,6 +226,9 @@ func decide(s *admitState, me int, avail int64, v procView, now time.Time, c adm
 	}
 	running := make([]ticket, 0, len(s.Running))
 	for _, t := range s.Running {
+		if t.left(now) {
+			continue
+		}
 		if t.Kind == kindBuild || rss[t.Pid] >= t.Need/idleShare || now.Sub(time.UnixMilli(t.Since)) < settled {
 			running = append(running, t)
 		}
@@ -337,6 +350,9 @@ func (g *gate) wait(need int64, verb string) (rec AdmitRecord, err error) {
 	}
 	for {
 		g.beat()
+		if g.view.start(g.pid) != me.Start {
+			return rec, errors.New("the job ended while it waited")
+		}
 		avail, err := g.view.available()
 		if err != nil {
 			return rec, err
@@ -365,8 +381,8 @@ func (g *gate) wait(need int64, verb string) (rec AdmitRecord, err error) {
 			case d.head && waited >= g.cfg.maxWait && forcedSettled(s.Forced, d.rss, now, g.cfg.gap):
 				start = "timeout"
 			case d.head && d.full && waited >= g.cfg.patience && forcedSettled(s.Forced, d.rss, now, g.cfg.gap):
-				// Page scripts take a place after 30 s in any case, so on a busy day
-				// none ever comes free. The memory is there: start, one at a time.
+				// Page scripts with a short time limit start without a place, so on a
+				// busy day none may come free. The memory is there: start, one at a time.
 				start = "full"
 			}
 			if start != "" {
@@ -693,15 +709,20 @@ func (linuxProcs) start(pid int) uint64 {
 }
 
 // treeRSS walks only the roots' own trees: statting every process on a busy box
-// took tens of ms under the state lock.
+// took tens of ms under the state lock. Pages of files are left out: the ten
+// processes of a browser map the same 200 MB, and MemAvailable still counts them.
 func (linuxProcs) treeRSS(roots []int) map[int]int64 {
 	page := int64(os.Getpagesize())
 	out := make(map[int]int64, len(roots))
 	for _, root := range roots {
 		var total int64
-		walkTree(root, func(_ int, stat []string) {
-			pages, _ := strconv.ParseInt(stat[21], 10, 64)
-			total += pages * page
+		walkTree(root, func(pid int, _ []string) {
+			b, _ := readSmall("/proc/" + strconv.Itoa(pid) + "/statm")
+			if f := strings.Fields(string(b)); len(f) > 2 {
+				resident, _ := strconv.ParseInt(f[1], 10, 64)
+				shared, _ := strconv.ParseInt(f[2], 10, 64)
+				total += (resident - shared) * page
+			}
 		})
 		out[root] = total
 	}
