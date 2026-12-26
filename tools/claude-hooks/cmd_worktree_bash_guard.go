@@ -50,6 +50,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/warxhead1/claude-hook-fast/tools/claude-hooks/internal/hookio"
@@ -90,10 +91,12 @@ var (
 	fusedRedirRe = regexp.MustCompile(`^\d?>{1,2}(.+)$`)
 )
 
+const ruleStray = "stray" // a new entry at the top of a work disk, see stray_top.go
+
 type bashViolation struct {
 	Why  string
 	Seg  string
-	Rule string // "subagent" or "wave-freeze" — same field style as write-guard's rule=
+	Rule string // "subagent", "wave-freeze" or ruleStray — same field style as write-guard's rule=
 	Root string // primary checkout the violation targets
 }
 
@@ -124,6 +127,15 @@ func cmdWorktreeBashGuard() {
 	}
 	wgLog("bash-guard", "BLOCK",
 		fmt.Sprintf("cmd=%q agent=%v cwd=%s rule=%s", logged, isAgent, input.Cwd, bashGuardRules(violations)))
+
+	if i := slices.IndexFunc(violations, func(v bashViolation) bool { return v.Rule == ruleStray }); i >= 0 {
+		fmt.Fprintln(os.Stderr, violations[i].Why)
+		violations = slices.DeleteFunc(violations, func(v bashViolation) bool { return v.Rule == ruleStray })
+		if len(violations) == 0 {
+			hookExit(2)
+			return
+		}
+	}
 
 	fmt.Fprint(os.Stderr, "WORKTREE BASH GUARD (global): blocked shell mutation of a "+
 		"shared primary checkout.\n\n")
@@ -219,7 +231,16 @@ func bashGuardViolations(command, startCwd string, isAgent bool) []bashViolation
 		}
 		return ""
 	}
+	checkStray := func(target, seg string) {
+		if _, keep := vars[keepAtTop]; keep {
+			return
+		}
+		if top := strayTop(target); top != "" {
+			violations = append(violations, bashViolation{Why: strayMessage(top), Seg: seg, Rule: ruleStray})
+		}
+	}
 	checkWrite := func(target, seg string) {
+		checkStray(target, seg)
 		root, kind := repoOf(target)
 		if kind == "primary" && allowlisted(target, root) {
 			return
@@ -370,6 +391,10 @@ func bashGuardViolations(command, startCwd string, isAgent bool) []bashViolation
 					})
 				}
 			}
+		}
+
+		for _, target := range newFolders(tokens, cwd, vars) {
+			checkStray(target, seg)
 		}
 
 		// --- B: shell writers (argv[0] or right after a pipe) ---

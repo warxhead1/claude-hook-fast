@@ -99,6 +99,12 @@ func cmdWorktreeWriteGuard() {
 	}
 
 	target := realpathBest(path)
+	if top := strayTop(target); top != "" {
+		wgLog("write-guard", "BLOCK", fmt.Sprintf("tool=%s target=%s rule=%s", input.ToolName, target, ruleStray))
+		fmt.Fprint(os.Stderr, strayMessage(top))
+		hookExit(2)
+		return
+	}
 	isAgent := hookio.IsSubagentTranscript(input.TranscriptPath)
 	verdict, root := writeGuardVerdict(target, input.Cwd, isAgent)
 	if verdict == "cross-repo" {
