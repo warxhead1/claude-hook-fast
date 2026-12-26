@@ -1,4 +1,5 @@
-// cmd_brief_lint.go — PreToolUse hook for Agent|Task|Workflow dispatch.
+// cmd_brief_lint.go — PreToolUse hook for Agent|Task|Workflow dispatch, and
+// for Write|Edit of .md and .txt files, where only own_limit is checked.
 //
 // Lints the dispatch brief for text that steered agents into known harness
 // denials or standing-context waste, and tells the DISPATCHING model on its
@@ -66,7 +67,15 @@ var (
 	// after the local gate and never wait on CI the gate receipt covers.
 	blOpenPRRE = regexp.MustCompile(`(?i)\bgh\s+pr\s+create\b|\b(?:open|opens|opening|create|raise|file|submit)\s+(?:a|an|the|your|one)\s+(?:new\s+)?(?:draft\s+)?(?:PR|pull\s+request)\b`)
 	blCIWaitRE = regexp.MustCompile(`(?i)\b(?:wait(?:s|ing)?|block(?:s|ing)?)\s+(?:for|on|until)\s+(?:the\s+|its\s+|your\s+)?(?:CI|checks?|status\s+checks?|GitHub\s+Actions|workflow\s+runs?)\b|\bpoll(?:s|ing)?\s+(?:the\s+|its\s+)?(?:CI|checks?|workflow|gh\s+run)\b|\bgh\s+pr\s+checks\b[^\n]*--watch|\bgh\s+run\s+watch\b|\buntil\s+(?:the\s+)?(?:CI|checks?)\s+(?:is\s+|are\s+|goes\s+|go\s+|turns?\s+)?(?:green|pass)`)
+	// Eric ruling 2026-12-25 (COALBEARER D-R73): a session's own limit on what a
+	// product may show never travels to another agent as a rule or a warning.
+	blOwnLimitRE = regexp.MustCompile(`(?i)\b(?:stays?|keeps?|remains?)(?:\s+[a-z]+){0,3}\s+(?:clothed|dressed)\b|\b(?:clothed|covered|dressed)\s+in\s+every\s+(?:picture|frame|image|render)|\bno\s+(?:nipples?|nudity|genitals?|(?:bare|exposed)\s+(?:chest|breasts?|body|skin))\b|\b(?:never|do\s+not|don'?t)\s+(?:show|render|draw|expose|picture|film|model|sculpt|undress)\b[^.\n]{0,40}\b(?:chest|breasts?|nud\w+|nude|naked|undressed|genitals?|nipples?)\b|\b(?:warning|caution|careful)\b[^.\n]{0,60}\b(?:expos\w+|bare|nude|naked)\s+(?:the\s+|her\s+|his\s+)?(?:chest|breasts?|body|nipples?|genitals?|skin)\b`)
+	// A limit with a source, or one about children or photos of real people, is
+	// a rule of its own and never a finding.
+	blSourcedRE = regexp.MustCompile(`(?i)\bEric\b|\bD-R\d+|\bchild|\bkids?\b|\bminors?\b|\bteen|\bunder\s*-?\s*(?:18|age)|\bphotos?\b|\breal\s+(?:person|people)\b`)
 )
+
+const blOwnLimitFix = "did Eric say this? If he did, name the ruling. If it is your own limit, take the line out: tell Eric once, for yourself only, and let the other agent decide for itself (memory-global/own-limits.md)."
 
 // briefLint returns the findings for one dispatch. text is the Agent prompt or
 // the Workflow script; isolated says whether the agent(s) run in a worktree.
@@ -110,6 +119,9 @@ func briefLint(tool, text, agentType string, isolated bool) []briefFinding {
 		add(briefFinding{"ci_wait", s,
 			"CI runs the same gate on this same box, and it skips jobs a gate-receipt covers. Tell the lane to land once its local gate is green, and never to wait on or poll CI."})
 	}
+	if s, ok := blOwnLimit(text); ok {
+		add(briefFinding{"own_limit", s, blOwnLimitFix})
+	}
 	for _, m := range blSleepRE.FindAllStringSubmatchIndex(text, -1) {
 		if blNegated(text, m[0]) {
 			continue
@@ -138,6 +150,17 @@ func briefLint(tool, text, agentType string, isolated bool) []briefFinding {
 		out = out[:blMaxFindings]
 	}
 	return out
+}
+
+// blOwnLimit finds a limit on clothing or anatomy that names no source.
+func blOwnLimit(text string) (string, bool) {
+	for _, m := range blOwnLimitRE.FindAllStringIndex(text, -1) {
+		if blNegated(text, m[0]) || blSourcedRE.MatchString(text[blSentenceStart(text, m[0]):blSentenceEnd(text, m[1])]) {
+			continue
+		}
+		return blSnippet(text, m[0]), true
+	}
+	return "", false
 }
 
 // blFirstLive returns the first match of re that is not in a negated sentence
@@ -311,14 +334,36 @@ func blRender(findings []briefFinding) string {
 	return b.String()
 }
 
-func blOutput(findings []briefFinding) []byte {
+func blOutput(context string) []byte {
 	out, _ := json.Marshal(map[string]any{
 		"hookSpecificOutput": map[string]any{
 			"hookEventName":     "PreToolUse",
-			"additionalContext": blRender(findings),
+			"additionalContext": context,
 		},
 	})
 	return out
+}
+
+// blLintProse checks a brief, note or doc that is written to a file. Lanes
+// started outside the Agent tool read their brief from there.
+func blLintProse(ti map[string]any) {
+	path, _ := ti["file_path"].(string)
+	if !strings.HasSuffix(path, ".md") && !strings.HasSuffix(path, ".txt") {
+		return
+	}
+	text, _ := ti["content"].(string)
+	if text == "" {
+		text, _ = ti["new_string"].(string)
+	}
+	if len(text) > blMaxText {
+		text = text[:blMaxText]
+	}
+	s, ok := blOwnLimit(text)
+	if !ok {
+		return
+	}
+	hooklog.Writef("brief-lint: prose file=%s findings=own_limit", path)
+	fmt.Fprintln(os.Stdout, string(blOutput(fmt.Sprintf("brief-lint: this file gives a limit to other agents. The write goes ahead unchanged.\n- own_limit `%s`: %s", s, blOwnLimitFix))))
 }
 
 // blReadScript returns a Workflow's script text, from `script` or, when the
@@ -361,6 +406,9 @@ func cmdBriefLint() {
 	case "Workflow":
 		text = blReadScript(ti)
 		isolated = blIsoRE.MatchString(text)
+	case "Write", "Edit":
+		blLintProse(ti)
+		return
 	default:
 		return
 	}
@@ -376,5 +424,5 @@ func cmdBriefLint() {
 		ids[i] = f.ID
 	}
 	hooklog.Writef("brief-lint: tool=%s isolated=%t findings=%s", input.ToolName, isolated, strings.Join(ids, ","))
-	fmt.Fprintln(os.Stdout, string(blOutput(findings)))
+	fmt.Fprintln(os.Stdout, string(blOutput(blRender(findings))))
 }
